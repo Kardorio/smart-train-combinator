@@ -359,10 +359,10 @@ end
 -- changes but its connected_circuit_count moves, so the cached topology is valid
 -- while every network recorded by the last walk still has the same id and count.
 -- That misses a wire removed and another added between two checks (same count),
--- hence a full walk every 600 ticks regardless.
+-- hence the full walk the tick loop still forces every ten passes.
 function BUF.topology_fresh(state)
   local nets = state.topo_nets
-  if not nets or game.tick - (state.topo_tick or 0) >= 600 then return false end
+  if not nets then return false end
   for _, r in pairs(nets.list) do
     if not r.e.valid then return false end
     local net = r.e.get_circuit_network(r.cid)
@@ -428,7 +428,6 @@ local function discover(state)
     end
   end
   state.topo_nets = nets
-  state.topo_tick = game.tick
 end
 
 -- The main's power tap: a hidden always-on consumer glued onto the main (a
@@ -3324,9 +3323,6 @@ script.on_event(defines.events.on_tick, function(event)
     storage.unslotted[un] = nil
   end
 
-  -- Once every 600 ticks each main rewrites its outputs even when unchanged, so a
-  -- slot altered by something the module does not watch still heals.
-  local heal = (tick % 600) < PASS
   local due = slots[slot]
   if due then
     for un in pairs(due) do
@@ -3337,7 +3333,16 @@ script.on_event(defines.events.on_tick, function(event)
         due[un] = nil
         storage.mains[un] = nil
       else
-        if heal then state.out_sig, state.tracked_sig = nil, nil end
+        -- Every tenth pass, a deep refresh: rewalk the wires and rewrite the
+        -- outputs even if unchanged, so a change the caches cannot see still
+        -- heals. Each main counts down on its own, offset by its unit number, so
+        -- the deep passes never line up into one heavy second.
+        local left = (state.deep_in or (un % 10 + 1)) - 1
+        if left <= 0 then
+          state.out_sig, state.tracked_sig, state.topo_nets = nil, nil, nil
+          left = 10
+        end
+        state.deep_in = left
         refresh(state)
       end
     end
