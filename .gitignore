@@ -6,3 +6,6 @@
 
 # Sortie de build.sh
 /dist/
+
+# Données Factorio du banc de test (bench/run.sh)
+/bench/.work/

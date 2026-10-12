@@ -65,6 +65,19 @@ Le moniteur utilise `stc2_grid_table` : `parent = "bordered_table"` +
 être ajouté, sinon le zip publié plante sur un `require` absent alors que le dev en
 symlink fonctionne.
 
+## Banc de performance (`bench/`)
+
+`bench/stc-bench/` est un mod de dev, jamais publié (hors de l'allowlist de
+`build.sh`) : il construit une surface de 100 lignes droites, soit 200 gares STC
+et 100 trains à double locomotive. `bench/run.sh create` génère la sauvegarde,
+`bench/run.sh measure` lance un benchmark headless dans un dossier isolé
+(`bench/.work/`, jamais `~/.factorio`) et résume `scriptUpdate`, ainsi que le
+nombre de ticks au-delà de 16,7 ms. Les mesures varient d'environ 15 % d'un
+lancement à l'autre sur un portable : comparer plusieurs passes.
+
+Sans le mod Quality, la qualité `normal` est `hidden` : ne jamais filtrer
+`prototypes.quality` sur ce champ.
+
 ## Release
 
 Le numéro de version vit dans **`info.json`**. **Un seul zip** depuis la 1.8.0

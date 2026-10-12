@@ -1,0 +1,9 @@
+{
+  "name": "stc-bench",
+  "version": "0.1.0",
+  "title": "STC benchmark map",
+  "author": "kardagan",
+  "description": "Development helper: builds a benchmark surface of Smart Train Combinator stations and trains on a new map. Not published.",
+  "factorio_version": "2.1",
+  "dependencies": ["base >= 2.1.0", "smart-train-combinator"]
+}
