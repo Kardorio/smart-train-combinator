@@ -165,6 +165,12 @@ local function ensure_storage()
   storage.overview_guis    = storage.overview_guis    or {}  -- player_index -> true when the overview screen is open
   storage.overview_filters = storage.overview_filters or {}  -- player_index -> { type, resource, direction, storage }
   storage.overview_sig     = storage.overview_sig     or {}  -- player_index -> signature of the rows last built (rebuild vs update)
+  storage.next_slot        = storage.next_slot        or 0   -- tick slot handed to the next main without one
+  storage.unslotted        = storage.unslotted        or {}  -- main unit_number -> true until the tick loop gives it a slot
+  if not storage.slots then                                 -- tick slot -> { [main unit_number] = true }
+    storage.slots = {}
+    for un in pairs(storage.mains) do storage.unslotted[un] = true end
+  end
 end
 
 local function default_state(entity)
@@ -498,18 +504,35 @@ function BUF.units(state, probe, scan)
   return units
 end
 
+-- Every quality an item signal can carry. Prototypes are fixed for the session,
+-- so the list is built once.
+function BUF.qualities()
+  if not BUF.quality_names then
+    local names = {}
+    -- No filter on `hidden`: without the Quality mod, "normal" itself is hidden.
+    for name in pairs(prototypes.quality) do names[#names + 1] = name end
+    BUF.quality_names = names
+  end
+  return BUF.quality_names
+end
+
 -- Amount of `icon` stored in a probe's input network (summed across qualities).
+-- get_signal, not net.signals: the latter copies the network's whole signal list
+-- into a new Lua table on every read, which is what a wide network makes costly.
 local function probe_stored(state, probe, icon)
   if not icon then return 0 end
+  local is_fluid = (state.kind == KIND.FLUID)
+  -- get_signal raises on a name the current mod set does not know.
+  if not (is_fluid and prototypes.fluid[icon] or prototypes.item[icon]) then return 0 end
   local stored = 0
-  local want_type = (state.kind == KIND.FLUID) and "fluid" or "item"
   for _, cid in pairs({ W.combinator_input_red, W.combinator_input_green }) do
     local net = probe.get_circuit_network(cid)
-    if net and net.signals then
-      for _, entry in pairs(net.signals) do
-        local s = entry.signal
-        if s.name == icon and (s.type or "item") == want_type then
-          stored = stored + entry.count
+    if net then
+      if is_fluid then
+        stored = stored + net.get_signal({ type = "fluid", name = icon })
+      else
+        for _, q in pairs(BUF.qualities()) do
+          stored = stored + net.get_signal({ type = "item", name = icon, quality = q })
         end
       end
     end
@@ -1005,23 +1028,39 @@ end
 -- ===========================================================================
 -- Output + station driving
 -- ===========================================================================
+-- Signature of a signal, nil-safe, for the "already written" checks below.
+function BUF.signal_key(s)
+  if not s then return "-" end
+  return tostring(s.type) .. ":" .. tostring(s.name) .. ":" .. tostring(s.quality or "normal")
+end
+
+-- The slots are rewritten only when what they would hold changes (state.out_sig):
+-- the module refreshes once a second and the output is almost always the same.
+-- Anything that may alter the slots behind the module's back clears out_sig.
 local function write_output(state)
-  local cb = state.entity.get_or_create_control_behavior()
-  if not cb then return end
-  local section = (cb.sections_count == 0) and cb.add_section() or cb.get_section(1)
-  section.clear_slot(1)
-  section.clear_slot(2)
-  if type(state.trains_call) == "number" then
-    local s = state.output_signal
-    -- A logistic-section slot needs a quality-pinned (trivial) filter to carry a
-    -- non-zero count; normalize here so states saved before this fix also work.
-    local value = { type = s.type or "item", name = s.name, quality = s.quality or "normal" }
-    section.set_slot(1, { value = value, min = state.trains_call })
-  end
-  if state.link_priority and type(state.current_priority) == "number" then
-    local p = state.priority_output_signal
-    local pv = { type = p.type or "virtual", name = p.name, quality = p.quality or "normal" }
-    section.set_slot(2, { value = pv, min = state.current_priority })
+  local call = (type(state.trains_call) == "number") and state.trains_call or nil
+  local prio = (state.link_priority and type(state.current_priority) == "number") and state.current_priority or nil
+  local sig = tostring(call) .. "|" .. BUF.signal_key(state.output_signal) .. "|"
+    .. tostring(prio) .. "|" .. BUF.signal_key(state.priority_output_signal)
+  if sig ~= state.out_sig then
+    local cb = state.entity.get_or_create_control_behavior()
+    if not cb then return end
+    local section = (cb.sections_count == 0) and cb.add_section() or cb.get_section(1)
+    section.clear_slot(1)
+    section.clear_slot(2)
+    if call then
+      local s = state.output_signal
+      -- A logistic-section slot needs a quality-pinned (trivial) filter to carry a
+      -- non-zero count; normalize here so states saved before this fix also work.
+      local value = { type = s.type or "item", name = s.name, quality = s.quality or "normal" }
+      section.set_slot(1, { value = value, min = call })
+    end
+    if prio then
+      local p = state.priority_output_signal
+      local pv = { type = p.type or "virtual", name = p.name, quality = p.quality or "normal" }
+      section.set_slot(2, { value = pv, min = prio })
+    end
+    state.out_sig = sig
   end
   update_overlay(state)  -- keep the alt-mode overlay in sync with resource/direction
 end
@@ -1031,8 +1070,11 @@ end
 -- in the entity and the blueprint -> so Factorio's blueprint *parametrization*
 -- can substitute the resource. We read it back on build (read_tracked_signal).
 local function write_tracked_signal(state)
+  local sig = tostring(state.kind) .. "|" .. tostring(state.icon) .. "|" .. tostring(state.icon_quality)
+  if sig == state.tracked_sig then return end
   local cb = state.entity.get_or_create_control_behavior()
   if not cb then return end
+  state.tracked_sig = sig
   while cb.sections_count < 2 do cb.add_section() end
   local s = cb.get_section(2)
   s.active = false
@@ -1167,17 +1209,26 @@ local function build_station_name(state)
   end
 end
 
+-- Each property is written only when the stop does not already hold it. Reading
+-- back (rather than caching) keeps a stop the player edited by hand corrected on
+-- the next pass, and a rename raises on_entity_renamed for every mod listening.
 local function drive_station(state)
   local name = (state.train_stop_name and state.icon) and build_station_name(state) or nil
+  local limit = state.link_train_count and true or false
+  local prio  = state.link_priority and true or false
   for _, stop in pairs(state.stops or {}) do
     if stop.valid then
       local cb = stop.get_or_create_control_behavior()
       if cb then
-        if name then stop.backer_name = name end
-        cb.set_trains_limit = state.link_train_count and true or false
-        if state.link_train_count then cb.trains_limit_signal = state.output_signal end
-        cb.set_priority = state.link_priority and true or false
-        if state.link_priority then cb.priority_signal = state.priority_output_signal end
+        if name and stop.backer_name ~= name then stop.backer_name = name end
+        if cb.set_trains_limit ~= limit then cb.set_trains_limit = limit end
+        if limit and BUF.signal_key(cb.trains_limit_signal) ~= BUF.signal_key(state.output_signal) then
+          cb.trains_limit_signal = state.output_signal
+        end
+        if cb.set_priority ~= prio then cb.set_priority = prio end
+        if prio and BUF.signal_key(cb.priority_signal) ~= BUF.signal_key(state.priority_output_signal) then
+          cb.priority_signal = state.priority_output_signal
+        end
       end
     end
   end
@@ -3183,23 +3234,57 @@ script.on_event(defines.events.on_gui_checked_state_changed, function(event)
 end)
 
 -- ===========================================================================
--- Tick: each main is refreshed ~once/second, but the work is SPREAD across 4
--- sub-cycles (bucket by unit_number) so a big base doesn't burst all the BFS
--- in one tick. A main whose GUI is open is refreshed every sub-cycle (4/s) for
+-- Tick: each main is refreshed once a second, in its own slot of the PASS-tick
+-- cycle, so the work is spread evenly over every tick instead of landing in a
+-- few heavy ones (a frame-time spike shows as stutter even at a low average).
+-- A main whose GUI is open is also refreshed every SUBTICK ticks (4/s) for
 -- responsiveness.
 -- ===========================================================================
-local BUCKETS = 4
-local SUBTICK = 15  -- BUCKETS * SUBTICK = 60 ticks = 1 s per full pass
-script.on_nth_tick(SUBTICK, function(event)
+local PASS    = 60
+local SUBTICK = 15
+script.on_event(defines.events.on_tick, function(event)
   ensure_storage()
-  local bucket = math.floor(event.tick / SUBTICK) % BUCKETS
-  local open = {}
-  for _, un in pairs(storage.guis) do open[un] = true end
+  local tick  = event.tick
+  local slot  = tick % PASS
+  local slots = storage.slots
 
-  for un, state in pairs(storage.mains) do
-    if not (state.entity and state.entity.valid) then
-      storage.mains[un] = nil
-    elseif open[un] or (un % BUCKETS == bucket) then
+  for un in pairs(storage.unslotted) do
+    local state = storage.mains[un]
+    if state then
+      state.slot = storage.next_slot
+      storage.next_slot = (storage.next_slot + 1) % PASS
+      slots[state.slot] = slots[state.slot] or {}
+      slots[state.slot][un] = true
+    end
+    storage.unslotted[un] = nil
+  end
+
+  -- Once every 600 ticks each main rewrites its outputs even when unchanged, so a
+  -- slot altered by something the module does not watch still heals.
+  local heal = (tick % 600) < PASS
+  local due = slots[slot]
+  if due then
+    for un in pairs(due) do
+      local state = storage.mains[un]
+      if not (state and state.slot == slot) then
+        due[un] = nil
+      elseif not (state.entity and state.entity.valid) then
+        due[un] = nil
+        storage.mains[un] = nil
+      else
+        if heal then state.out_sig, state.tracked_sig = nil, nil end
+        refresh(state)
+      end
+    end
+  end
+
+  if tick % SUBTICK ~= 0 then return end
+
+  local refreshed = {}
+  for _, un in pairs(storage.guis) do
+    local state = storage.mains[un]
+    if state and state.slot ~= slot and not refreshed[un] then
+      refreshed[un] = true
       refresh(state)
     end
   end
@@ -3241,6 +3326,7 @@ local function on_built(event)
       read_tracked_signal(st)  -- a parametrized blueprint substitutes the resource here
     end
     storage.mains[e.unit_number] = st
+    storage.unslotted[e.unit_number] = true
     ensure_power(st)
     update_overlay(st)  -- show the arrow (and resource, if a blueprint set one) at once
   elseif e.name == TYPED then
@@ -3341,6 +3427,8 @@ script.on_event(defines.events.on_entity_settings_pasted, function(event)
   if not ((src.name == MAIN and dst.name == MAIN) or (src.name == MULTI and dst.name == MULTI)) then return end
   ensure_storage()
   local ss, ds = storage.mains[src.unit_number], storage.mains[dst.unit_number]
+  -- The paste has just overwritten the destination's output slots.
+  if ds then ds.out_sig, ds.tracked_sig = nil, nil end
   if ss and ds then
     apply_config(ds, config_of(ss))
     ds.request_queue, ds.active_request, ds.released_train_id = {}, nil, nil
@@ -3363,6 +3451,7 @@ script.on_event(defines.events.on_entity_cloned, function(event)
   local ss = storage.mains[src.unit_number]
   if ss then apply_config(st, config_of(ss)) end
   storage.mains[dst.unit_number] = st
+  storage.unslotted[dst.unit_number] = true
   ensure_power(st)  -- adopts an area-cloned tap if one landed here, else creates one
 end)
 
