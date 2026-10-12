@@ -36,6 +36,7 @@ CONTENTS=(
   control.lua
   data.lua
   data-final-fixes.lua
+  settings.lua
   changelog.txt
   thumbnail.png
   LICENSE

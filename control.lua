@@ -3299,18 +3299,25 @@ script.on_event(defines.events.on_gui_checked_state_changed, function(event)
 end)
 
 -- ===========================================================================
--- Tick: each main is refreshed once a second, in its own slot of the PASS-tick
--- cycle, so the work is spread evenly over every tick instead of landing in a
--- few heavy ones (a frame-time spike shows as stutter even at a low average).
+-- Tick: each main is refreshed once per refresh interval (map setting, in
+-- seconds), in its own slot of the storage.period-tick cycle, so the work is
+-- spread evenly over every tick instead of landing in a few heavy ones (a
+-- frame-time spike shows as stutter even at a low average).
 -- A main whose GUI is open is also refreshed every SUBTICK ticks (4/s) for
 -- responsiveness.
 -- ===========================================================================
-local PASS    = 60
+local PASS    = 60  -- ticks per second
 local SUBTICK = 15
 script.on_event(defines.events.on_tick, function(event)
   ensure_storage()
+  if not storage.period then
+    local seconds = settings.global["stc2-refresh-interval"].value
+    storage.period = PASS * seconds
+    -- Deep passes stay ~10 s apart whatever the interval.
+    storage.deep_every = math.max(1, math.ceil(10 / seconds))
+  end
   local tick  = event.tick
-  local slot  = tick % PASS
+  local slot  = tick % storage.period
   local slots = storage.slots
 
   for un in pairs(storage.unslotted) do
@@ -3320,8 +3327,8 @@ script.on_event(defines.events.on_tick, function(event)
       -- carries more than one deep refresh.
       state.slot = storage.next_slot
       state.deep_in = storage.deep_phase + 1
-      storage.next_slot = (storage.next_slot + 1) % PASS
-      if storage.next_slot == 0 then storage.deep_phase = (storage.deep_phase + 1) % 10 end
+      storage.next_slot = (storage.next_slot + 1) % storage.period
+      if storage.next_slot == 0 then storage.deep_phase = (storage.deep_phase + 1) % storage.deep_every end
       slots[state.slot] = slots[state.slot] or {}
       slots[state.slot][un] = true
     end
@@ -3338,14 +3345,14 @@ script.on_event(defines.events.on_tick, function(event)
         due[un] = nil
         storage.mains[un] = nil
       else
-        -- Every tenth pass, a deep refresh: rewalk the wires and rewrite the
+        -- Every deep_every-th pass, a deep refresh: rewalk the wires and rewrite the
         -- outputs even if unchanged, so a change the caches cannot see still
         -- heals. Each main counts down on its own, from the phase it was given
         -- with its slot, so the deep passes never line up.
         local left = (state.deep_in or 1) - 1
         if left <= 0 then
           state.out_sig, state.tracked_sig, state.topo_nets = nil, nil, nil
-          left = 10
+          left = storage.deep_every
         end
         state.deep_in = left
         refresh(state)
@@ -3385,6 +3392,14 @@ script.on_event(defines.events.on_tick, function(event)
       storage.overview_guis[player_index] = nil
     end
   end
+end)
+
+-- A new interval changes the cycle length: hand every main a fresh slot.
+script.on_event(defines.events.on_runtime_mod_setting_changed, function(event)
+  if event.setting ~= "stc2-refresh-interval" then return end
+  storage.period, storage.slots = nil, nil
+  storage.next_slot, storage.deep_phase = 0, 0
+  ensure_storage()
 end)
 
 -- ===========================================================================
