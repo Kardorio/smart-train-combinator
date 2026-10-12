@@ -1,0 +1,9 @@
+{
+  "name": "stc-cachetest",
+  "version": "0.1.0",
+  "title": "STC wire-cache test",
+  "author": "kardagan",
+  "description": "Development helper: rewires one station of the benchmark map and checks that Smart Train Combinator notices. Not published.",
+  "factorio_version": "2.1",
+  "dependencies": ["stc-bench"]
+}

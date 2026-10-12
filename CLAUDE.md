@@ -75,8 +75,21 @@ et 100 trains à double locomotive. `bench/run.sh create` génère la sauvegarde
 nombre de ticks au-delà de 16,7 ms. Les mesures varient d'environ 15 % d'un
 lancement à l'autre sur un portable : comparer plusieurs passes.
 
+`bench/run.sh check` (mod `stc-cachetest`) recâble une gare de déchargement et
+vérifie que le module le voit : à relancer après toute retouche du cache des fils.
+
 Sans le mod Quality, la qualité `normal` est `hidden` : ne jamais filtrer
 `prototypes.quality` sur ce champ.
+
+## Cache du parcours des fils
+
+`discover()` ne reparcourt les fils que si un des réseaux notés au dernier
+parcours a changé (`BUF.topology_fresh`). Il n'existe **aucun événement de fil**
+en 2.1 : un réseau garde son `network_id` quand on le recâble, seul son
+`connected_circuit_count` bouge. Un fil retiré puis un autre ajouté entre deux
+vérifications passe donc inaperçu : d'où le reparcours forcé toutes les 600 ticks
+et à l'ouverture de la GUI. Un module chargé ne lit le stock que par les signaux ;
+seule la **capacité** (déchargement) et les gares dépendent du cache.
 
 ## Release
 

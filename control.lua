@@ -300,10 +300,30 @@ local function apply_config(state, cfg)
   migrate_state(state)
 end
 
+-- Buffer and wire-topology helpers, grouped in one table: the main chunk is close
+-- to Lua's 200-local limit, so related functions share a single local instead of
+-- taking one each.
+local BUF = {}
+
 -- ===========================================================================
 -- Circuit traversal
 -- ===========================================================================
-local function walk_network(entity, connector_groups)
+-- Record the circuit network behind one connector into `nets`, once per network.
+-- With `keep_empty`, a connector with no network is recorded too, so that a wire
+-- later attached to it is noticed.
+function BUF.note_net(nets, entity, cid, keep_empty)
+  local net = entity.get_circuit_network(cid)
+  if net then
+    if nets.ids[net.network_id] then return end
+    nets.ids[net.network_id] = true
+    nets.list[#nets.list + 1] = { e = entity, cid = cid, id = net.network_id, count = net.connected_circuit_count }
+  elseif keep_empty then
+    nets.list[#nets.list + 1] = { e = entity, cid = cid }
+  end
+end
+
+-- `nets` (optional) collects every network the walk crosses, for BUF.topology_fresh.
+local function walk_network(entity, connector_groups, nets)
   local found, found_set = {}, {}
   for _, connector_ids in pairs(connector_groups) do
     -- `seen` is per colour: an entity already found via red must still relay
@@ -315,6 +335,7 @@ local function walk_network(entity, connector_groups)
       for _, cid in pairs(connector_ids) do
         local connector = node.get_wire_connector(cid, false)
         if connector then
+          if nets then BUF.note_net(nets, node, cid, node == entity) end
           for _, conn in pairs(connector.connections) do
             local target = conn.target and conn.target.owner
             if target and target.valid and not seen[target.unit_number] then
@@ -333,9 +354,61 @@ local function walk_network(entity, connector_groups)
   return found
 end
 
+-- There is no wire event: a wire added or removed shows only as a change in the
+-- networks it touches. An existing network keeps its network_id through such
+-- changes but its connected_circuit_count moves, so the cached topology is valid
+-- while every network recorded by the last walk still has the same id and count.
+-- That misses a wire removed and another added between two checks (same count),
+-- hence a full walk every 600 ticks regardless.
+function BUF.topology_fresh(state)
+  local nets = state.topo_nets
+  if not nets or game.tick - (state.topo_tick or 0) >= 600 then return false end
+  for _, r in pairs(nets.list) do
+    if not r.e.valid then return false end
+    local net = r.e.get_circuit_network(r.cid)
+    if net then
+      if net.network_id ~= r.id or net.connected_circuit_count ~= r.count then return false end
+    elseif r.id then
+      return false
+    end
+  end
+  return true
+end
+
+-- A train stop must be driven by exactly ONE main. Walked from the stop's side
+-- (both colours), so every main wired to a contested stop sees the conflict —
+-- including when the two mains reach it through different wire colours.
+local function stops_conflict(state, nets)
+  for _, stop in pairs(state.stops or {}) do
+    if stop.valid then
+      local mains = 0
+      for _, e in pairs(walk_network(stop, LEASH_CONNECTORS, nets)) do
+        if e.name == MAIN or e.name == MULTI then mains = mains + 1 end
+      end
+      if mains >= 2 then return true end
+    end
+  end
+  return false
+end
+
+-- Only chests and tanks are worth keeping from a probe's input network: the rest
+-- of a wide network would just bloat the save.
+function BUF.storages(entities)
+  local out = {}
+  for _, e in pairs(entities) do
+    if ITEM_STORAGE_TYPES[e.type] or e.type == "storage-tank" then out[#out + 1] = e end
+  end
+  return out
+end
+
+-- Walk the wires once and cache everything the refresh needs from them: probes,
+-- stops, the stop-conflict flag and the chests and tanks on each probe's input. Skipped while
+-- the recorded networks are unchanged (BUF.topology_fresh).
 local function discover(state)
+  if BUF.topology_fresh(state) then return end
+  local nets = { ids = {}, list = {} }
   local probes, typed, stops = {}, {}, {}
-  for _, e in pairs(walk_network(state.entity, LEASH_CONNECTORS)) do
+  for _, e in pairs(walk_network(state.entity, LEASH_CONNECTORS, nets)) do
     if e.name == PROBE then
       table.insert(probes, e)
     elseif e.name == TYPED then
@@ -347,22 +420,15 @@ local function discover(state)
   state.probes       = probes
   state.typed_probes = typed
   state.stops        = stops
-end
-
--- A train stop must be driven by exactly ONE main. Walked from the stop's side
--- (both colours), so every main wired to a contested stop sees the conflict —
--- including when the two mains reach it through different wire colours.
-local function stops_conflict(state)
-  for _, stop in pairs(state.stops or {}) do
-    if stop.valid then
-      local mains = 0
-      for _, e in pairs(walk_network(stop, LEASH_CONNECTORS)) do
-        if e.name == MAIN or e.name == MULTI then mains = mains + 1 end
-      end
-      if mains >= 2 then return true end
+  state.conflict     = stops_conflict(state, nets)
+  state.probe_walk   = {}
+  for _, list in pairs({ probes, typed }) do
+    for _, probe in pairs(list) do
+      state.probe_walk[probe.unit_number] = BUF.storages(walk_network(probe, INPUT_CONNECTORS, nets))
     end
   end
-  return false
+  state.topo_nets = nets
+  state.topo_tick = game.tick
 end
 
 -- The main's power tap: a hidden always-on consumer glued onto the main (a
@@ -431,17 +497,15 @@ local function wagon_filter(kind)
   return { { filter = "type", type = (kind == KIND.FLUID) and "fluid-wagon" or "cargo-wagon" } }
 end
 
--- Buffer helpers, grouped in one table: the main chunk is close to Lua's 200-local
--- limit, so related functions share a single local instead of taking one each.
-local BUF = {}
 
 -- The buffer entities (chests / tanks) wired to a probe's input, as a list.
 function BUF.of_probe(state, probe)
   local out = {}
-  for _, e in pairs(walk_network(probe, INPUT_CONNECTORS)) do
-    if state.kind == KIND.ITEM and ITEM_STORAGE_TYPES[e.type] then
-      out[#out + 1] = e
-    elseif state.kind == KIND.FLUID and e.type == "storage-tank" then
+  local walked = state.probe_walk and state.probe_walk[probe.unit_number]
+    or walk_network(probe, INPUT_CONNECTORS)
+  for _, e in pairs(walked) do
+    if e.valid and ((state.kind == KIND.ITEM and ITEM_STORAGE_TYPES[e.type])
+                    or (state.kind == KIND.FLUID and e.type == "storage-tank")) then
       out[#out + 1] = e
     end
   end
@@ -1267,7 +1331,7 @@ local function refresh(state)
   -- A wired stop shared with another main: both mains flag the error, request
   -- 0 trains and DON'T drive the stop (renaming/limiting it from two brains at
   -- once is the very fight we're preventing).
-  if stops_conflict(state) then
+  if state.conflict then
     state.error = "stop-conflict"
     state.eval, state.eval_multi = blank_eval(), { per_good = {} }
     state.trains_call = 0
@@ -2813,6 +2877,7 @@ script.on_event(defines.events.on_gui_opened, function(event)
   local state = storage.mains[e.unit_number]
   if not state then return end
   migrate_state(state)
+  state.topo_nets = nil  -- the player is looking: show the live wiring, not the cache
   storage.guis[player.index] = e.unit_number
   build_base_gui(player, state)
   -- Secondary windows are opt-in and remembered per player (default: closed).

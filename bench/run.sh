@@ -9,6 +9,7 @@
 # Usage :
 #   bench/run.sh create          # (re)génère la sauvegarde de test
 #   bench/run.sh measure [ticks] # benchmark, résumé de scriptUpdate (défaut 3600 ticks)
+#   bench/run.sh check           # recâble une gare et vérifie que STC le remarque
 #   bench/run.sh save            # copie la sauvegarde dans ~/.factorio/saves pour y jouer
 #
 set -euo pipefail
@@ -21,6 +22,7 @@ SAVE="$WORK/data/stc-bench.zip"
 readonly WARMUP=300
 
 setup() {
+  local cachetest="${1:-false}"
   mkdir -p "$WORK/data" "$WORK/mods"
   cat > "$WORK/config.ini" <<EOF
 [path]
@@ -29,6 +31,7 @@ write-data=$WORK/data
 EOF
   ln -sfn "$ROOT" "$WORK/mods/smart-train-combinator"
   ln -sfn "$ROOT/bench/stc-bench" "$WORK/mods/stc-bench"
+  ln -sfn "$ROOT/bench/stc-cachetest" "$WORK/mods/stc-cachetest"
   local flib
   flib="$(ls "$HOME"/.factorio/mods/flib_*.zip | sort -V | tail -1)"
   ln -sfn "$flib" "$WORK/mods/$(basename "$flib")"
@@ -40,9 +43,11 @@ EOF
   {"name":"elevated-rails","enabled":false},
   {"name":"flib","enabled":true},
   {"name":"smart-train-combinator","enabled":true},
-  {"name":"stc-bench","enabled":true}
+  {"name":"stc-bench","enabled":true},
+  {"name":"stc-cachetest","enabled":CACHETEST}
 ]}
 EOF
+  sed -i "s/CACHETEST/$cachetest/" "$WORK/mods/mod-list.json"
 }
 
 run() { "$FACTORIO" -c "$WORK/config.ini" --mod-directory "$WORK/mods" "$@"; }
@@ -78,12 +83,18 @@ print("wholeUpdate   avg %.3f ms  max %.3f ms  ticks over 16.7 ms: %d"
       % (sum(whole) / len(whole), max(whole), sum(1 for w in whole if w > 1000 / 60)))
 ' "$WARMUP" || { grep -A8 -- "-- Error --" "$WORK/last-run.log"; exit 1; }
     ;;
+  check)
+    setup true
+    run --benchmark "$SAVE" --benchmark-ticks 800 > "$WORK/last-run.log" || true
+    grep -oE "CACHETEST .*" "$WORK/last-run.log" || { grep -A8 -- "-- Error --" "$WORK/last-run.log"; exit 1; }
+    ! grep -q "CACHETEST .*FAIL" "$WORK/last-run.log"
+    ;;
   save)
     cp "$SAVE" "$HOME/.factorio/saves/stc-bench.zip"
     echo "Copié dans ~/.factorio/saves/stc-bench.zip (activer le mod stc-bench, lié depuis bench/stc-bench)."
     ;;
   *)
-    sed -n '3,13p' "$0"
+    sed -n '3,14p' "$0"
     exit 2
     ;;
 esac
