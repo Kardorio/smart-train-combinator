@@ -4,7 +4,8 @@
 -- by its own STC main, so the map holds 2 * LINES mains and LINES trains.
 --
 -- Straight lines only: double-headed trains need no loop, and placing curved
--- rails from a script is fragile.
+-- rails from a script is fragile. Cargo really moves (inserters, buffer chests),
+-- so the buffers fill and drain and the mains see changing contents.
 
 local LINES   = 100
 local SPACING = 10      -- tiles between two lines (room for the station clusters)
@@ -47,8 +48,25 @@ local function wire(a, a_id, b, b_id)
   a.get_wire_connector(a_id, true).connect_to(b.get_wire_connector(b_id, true), false)
 end
 
--- One station cluster. `side` is -1 above the rail (west stop) or +1 below it
--- (east stop); the cluster grows away from the rail on that side.
+local function pole(s, position, link_to)
+  local p = create(s, { name = "medium-electric-pole", position = position })
+  if not link_to then return p end
+  -- A pole created by script may already have auto-connected, so connect_to
+  -- returning false is not a failure: check the link itself.
+  local a, b = p.get_wire_connector(W.pole_copper, true), link_to.get_wire_connector(W.pole_copper, true)
+  if not a.is_connected_to(b) and not a.connect_to(b, false) then
+    error("stc-bench: poles too far apart at " .. serpent.line(position))
+  end
+  return p
+end
+
+-- One station. `side` is -1 above the rail (west, loading) or +1 below it (east,
+-- unloading). The STC cluster sits next to the stop; the cargo handling runs
+-- along the stopped wagon, WAGON_DX tiles from the stop towards the line centre.
+--   load:   infinity chest -> inserter -> buffer chest -> inserter -> wagon
+--   unload: wagon -> inserter -> buffer chest -> inserter -> voiding infinity chest
+-- Every inserter faces north: an inserter's direction is its pickup side.
+local WAGON_DX = 10
 local function build_station(s, x, rail_y, side, direction)
   local stop = create(s, {
     name = "train-stop", position = { x, rail_y + 2 * side },
@@ -56,21 +74,38 @@ local function build_station(s, x, rail_y, side, direction)
   })
   stop.backer_name = (direction == "load") and NAME_LOAD or NAME_UNLOAD
 
+  -- m mirrors the cluster so it always extends towards the wagon.
+  local m = (side < 0) and 1 or -1
   local y = rail_y + 5 * side
   local main  = create_main(s, { x, y }, direction)
-  local probe = create(s, { name = "stc2-buffer-probe", position = { x + 2.5, y }, direction = D.north })
-  -- No inserters: the wagons never actually move cargo, so a full chest keeps the
-  -- loading stop calling and an empty one keeps the unloading stop calling.
-  local chest = create(s, { name = "steel-chest", position = { x + 4.5, y + 0.5 } })
-  if direction == "load" then chest.insert({ name = GOOD, count = 4800 }) end
-  create(s, { name = "medium-electric-pole", position = { x + 1.5, y + 2.5 * side } })
-  local eei = create(s, { name = "electric-energy-interface", position = { x - 2, y + 2 * side } })
+  local probe = create(s, { name = "stc2-buffer-probe", position = { x + 2.5 * m, y }, direction = D.north })
+  local hub = pole(s, { x + 1.5 * m, y + 2.5 * side })
+  local eei = create(s, { name = "electric-energy-interface", position = { x - 2 * m, y + 2 * side } })
   eei.electric_buffer_size = 1e12
   eei.power_production = 1e9
 
   wire(main, W.circuit_red, stop, W.circuit_red)
   wire(main, W.circuit_red, probe, W.combinator_output_red)
-  wire(probe, W.combinator_input_red, chest, W.circuit_red)
+
+  local wx = x + WAGON_DX * m
+  local near = pole(s, { wx - 3.5 * m, rail_y + 3.5 * side }, hub)
+  pole(s, { wx + 3.5 * m, rail_y + 3.5 * side }, near)
+  local previous = probe
+  local previous_id = W.combinator_input_red
+  for k = 0, 5 do
+    local cx = wx - 2.5 * m + k * m
+    local buffer = create(s, { name = "steel-chest", position = { cx, rail_y + 2.5 * side } })
+    local outer  = create(s, { name = "infinity-chest", position = { cx, rail_y + 4.5 * side } })
+    create(s, { name = "bulk-inserter", position = { cx, rail_y + 1.5 * side }, direction = D.north })
+    create(s, { name = "bulk-inserter", position = { cx, rail_y + 3.5 * side }, direction = D.north })
+    if direction == "load" then
+      outer.set_infinity_container_filter(1, { name = GOOD, count = 100, mode = "at-least" })
+    else
+      outer.remove_unfiltered_items = true
+    end
+    wire(previous, previous_id, buffer, W.circuit_red)
+    previous, previous_id = buffer, W.circuit_red
+  end
 end
 
 local function build_train(s, rail_y)
@@ -83,8 +118,8 @@ local function build_train(s, rail_y)
   local train = front.train
   if #train.carriages ~= 3 then error("stc-bench: carriages did not couple") end
   train.schedule = { current = 1, records = {
-    { station = NAME_LOAD,   wait_conditions = { { type = "time", compare_type = "or", ticks = 300 } } },
-    { station = NAME_UNLOAD, wait_conditions = { { type = "time", compare_type = "or", ticks = 300 } } },
+    { station = NAME_LOAD,   wait_conditions = { { type = "full",  compare_type = "or" } } },
+    { station = NAME_UNLOAD, wait_conditions = { { type = "empty", compare_type = "or" } } },
   } }
   train.manual_mode = false
 end
@@ -106,6 +141,8 @@ local function build()
     build_station(s,  STOP_X, rail_y,  1, "unload")
     build_train(s, rail_y)
   end
+  -- Researched-level hand size, so a wagon turns over in seconds, not minutes.
+  game.forces.player.bulk_inserter_capacity_bonus = 10
   game.forces.player.chart(s, { { -RAIL_X - 32, -half }, { RAIL_X + 32, half } })
 end
 
