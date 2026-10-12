@@ -166,6 +166,7 @@ local function ensure_storage()
   storage.overview_filters = storage.overview_filters or {}  -- player_index -> { type, resource, direction, storage }
   storage.overview_sig     = storage.overview_sig     or {}  -- player_index -> signature of the rows last built (rebuild vs update)
   storage.next_slot        = storage.next_slot        or 0   -- tick slot handed to the next main without one
+  storage.deep_phase       = storage.deep_phase       or 0   -- deep-pass phase (0..9) handed with the next slot
   storage.unslotted        = storage.unslotted        or {}  -- main unit_number -> true until the tick loop gives it a slot
   if not storage.slots then                                 -- tick slot -> { [main unit_number] = true }
     storage.slots = {}
@@ -3315,8 +3316,12 @@ script.on_event(defines.events.on_tick, function(event)
   for un in pairs(storage.unslotted) do
     local state = storage.mains[un]
     if state then
+      -- Mains sharing a slot get different deep-pass phases, so a tick never
+      -- carries more than one deep refresh.
       state.slot = storage.next_slot
+      state.deep_in = storage.deep_phase + 1
       storage.next_slot = (storage.next_slot + 1) % PASS
+      if storage.next_slot == 0 then storage.deep_phase = (storage.deep_phase + 1) % 10 end
       slots[state.slot] = slots[state.slot] or {}
       slots[state.slot][un] = true
     end
@@ -3335,9 +3340,9 @@ script.on_event(defines.events.on_tick, function(event)
       else
         -- Every tenth pass, a deep refresh: rewalk the wires and rewrite the
         -- outputs even if unchanged, so a change the caches cannot see still
-        -- heals. Each main counts down on its own, offset by its unit number, so
-        -- the deep passes never line up into one heavy second.
-        local left = (state.deep_in or (un % 10 + 1)) - 1
+        -- heals. Each main counts down on its own, from the phase it was given
+        -- with its slot, so the deep passes never line up.
+        local left = (state.deep_in or 1) - 1
         if left <= 0 then
           state.out_sig, state.tracked_sig, state.topo_nets = nil, nil, nil
           left = 10
