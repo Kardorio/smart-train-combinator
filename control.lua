@@ -891,6 +891,12 @@ local function dispatch_demand(state, em)
     state.active_request = nil
   end
 
+  -- By good name (indices shift when the goods list is edited): when each good
+  -- last had a train arrive, to break ties, and until when a good whose request
+  -- went unanswered is set aside.
+  state.served_at  = state.served_at or {}
+  state.skip_until = state.skip_until or {}
+
   -- Release the committed good once its train ARRIVES (rename-on-arrival), and
   -- keep it as `last_served` while that train is still unloading, so we never
   -- re-request what is being delivered right now.
@@ -899,6 +905,7 @@ local function dispatch_demand(state, em)
     if state.active_request and train.id ~= state.released_train_id then
       state.released_train_id = train.id
       state.last_served       = state.active_request
+      state.served_at[pg[state.active_request].icon] = game.tick
       state.active_request    = nil
     end
   else
@@ -906,23 +913,55 @@ local function dispatch_demand(state, em)
     state.last_served       = nil
   end
 
-  -- Best = emptiest eligible buffer. `ready` still gates eligibility: it means
-  -- there is room for a full wagon, so we never call a train that cannot fit.
-  local best_gi, best_def = nil, nil
-  for gi, info in ipairs(pg) do
-    if info.ready and gi ~= state.last_served then
-      local def = good_deficit(info)
-      if best_def == nil or def > best_def then best_gi, best_def = gi, def end
-    end
+  local inbound = inbound_trains(state)
+  local previous = state.active_request
+
+  -- A request no train has answered for 30 s is given up: no train for that good
+  -- is free, and holding the stop for it would idle the trains of every other
+  -- good. The good is then set aside for 30 s, or the next pass would hand the
+  -- stop straight back to it whenever it is clearly the emptiest.
+  local stalled
+  if previous and inbound == 0 and state.request_since
+     and game.tick - state.request_since >= 1800 then
+    stalled = previous
+    state.skip_until[pg[previous].icon] = game.tick + 1800
+  end
+  local function set_aside(gi)
+    local t = state.skip_until[pg[gi].icon]
+    return t ~= nil and game.tick < t
   end
 
-  -- A train is already on its way (or at the quay): keep the current target.
-  if inbound_trains(state) > 0 then
+  -- Best = emptiest eligible buffer; among equally empty ones, the good served
+  -- longest ago, so that with every buffer empty no good is starved. `ready`
+  -- still gates eligibility: there is room for a full wagon. Goods set aside
+  -- only count when nothing else is eligible.
+  local function served(gi) return state.served_at[pg[gi].icon] or -1 end
+  local best_gi, best_def = nil, nil
+  for pass = 1, 2 do
+    for gi, info in ipairs(pg) do
+      if info.ready and gi ~= state.last_served and (pass == 2 or not set_aside(gi)) then
+        local def = good_deficit(info)
+        if best_def == nil or def > best_def
+           or (def == best_def and served(gi) < served(best_gi)) then
+          best_gi, best_def = gi, def
+        end
+      end
+    end
+    if best_gi then break end
+  end
+
+  if inbound > 0 then
+    -- A train is already on its way (or at the quay): keep the current target.
     state.request_queue = {}
+    state.request_since = game.tick
     return state.active_request
   end
 
-  if state.active_request then
+  if stalled or (state.active_request and set_aside(state.active_request)) then
+    -- The current good is set aside: take the best of the others (or, if there is
+    -- nothing else, the set-aside good itself, which the second pass allowed).
+    state.active_request = best_gi or stalled
+  elseif state.active_request then
     -- Switch only if the challenger is clearly emptier than the incumbent, and
     -- only while nothing is inbound (checked just above).
     local cur = pg[state.active_request]
@@ -935,6 +974,7 @@ local function dispatch_demand(state, em)
   else
     state.active_request = best_gi
   end
+  if state.active_request ~= previous or stalled then state.request_since = game.tick end
 
   -- The monitor shows what is waiting behind the active request: every other
   -- eligible good, emptiest first. Purely informational now -- the next pick is

@@ -384,6 +384,8 @@ end)
 
 -- The cache test drives one known bay: the first single-resource item unload.
 remote.add_interface("stc-bench", {
+  -- Every bay: { stop, bx, y_stop, loop, spec }.
+  bays = function() return storage.bays end,
   test_bay = function()
     for _, b in pairs(storage.bays or {}) do
       if b.spec.role == "unload" and b.spec.kind == "item" then
@@ -414,6 +416,10 @@ script.on_event(defines.events.on_train_changed_state, function(event)
     for _, b in pairs(storage.bays or {}) do storage.stop_label[b.stop.unit_number] = bay_label(b.spec) end
   end
   local n = storage.stop_label[t.station.unit_number] or t.station.backer_name
+  -- A multi stop still carries the requested good's name when the train lands.
+  if n:sub(1, 5) == "multi" or n:sub(1, 5) == "typed" then
+    n = n .. " <- " .. (t.station.backer_name:match("%[item=([^%]]+)%]") or "?")
+  end
   storage.arrivals[n] = (storage.arrivals[n] or 0) + 1
 end)
 
