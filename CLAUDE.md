@@ -68,14 +68,23 @@ symlink fonctionne.
 ## Banc de performance (`bench/`)
 
 `bench/stc-bench/` est un mod de dev, jamais publié (hors de l'allowlist de
-`build.sh`) : il construit une surface de 100 lignes droites, soit 200 gares STC
-et 100 trains à double locomotive. `bench/run.sh create` génère la sauvegarde,
-`bench/run.sh measure` lance un benchmark headless dans un dossier isolé
-(`bench/.work/`, jamais `~/.factorio`) et résume `scriptUpdate`, ainsi que le
-nombre de ticks au-delà de 16,7 ms. Les mesures varient d'environ 15 % d'un
-lancement à l'autre sur un portable : comparer plusieurs passes.
+`build.sh`) : il construit `LOOPS` boucles ferroviaires à sens unique (6 par
+défaut, soit 102 gares et 54 trains). Chaque boucle porte un quai par cas de
+figure (`BAYS`) : module simple en chargement/déchargement d'objets ou de fluides,
+à 1 ou 2 wagons, MULTI à tampon partagé, MULTI à sondes typées, trains à une ou
+deux locomotives. Les rails sont posés avec `LuaRailEnd.get_rail_extensions` (la
+géométrie du planificateur), jamais à des positions codées en dur. Chaque train
+démarre garé dans son quai de chargement : un train n'attend jamais sur la voie.
 
-`bench/run.sh check` (mod `stc-cachetest`) recâble une gare de déchargement et
+`bench/run.sh create` génère la sauvegarde, `bench/run.sh measure` lance un
+benchmark headless dans un dossier isolé (`bench/.work/`, jamais `~/.factorio`)
+et résume `scriptUpdate` et les ticks au-delà de 16,7 ms ; le journal donne les
+arrivées par type de quai, pour vérifier que tous les cas tournent. Les mesures
+varient d'environ 15 % d'un lancement à l'autre, et sont faussées si Factorio
+tourne en même temps : comparer plusieurs passes, jeu fermé.
+
+`bench/run.sh check` (mod `stc-cachetest`) recâble le premier quai de
+déchargement d'objets (trouvé par `remote.call("stc-bench", "test_bay")`) et
 vérifie que le module le voit : à relancer après toute retouche du cache des fils.
 
 Sans le mod Quality, la qualité `normal` est `hidden` : ne jamais filtrer
