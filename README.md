@@ -94,6 +94,28 @@ before the next fluid train.
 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
 ```
 
+## Custom categories
+
+A **category** groups interchangeable goods under one station name — e.g. a *Fuel* category fed
+with coal from one outpost and wood from another, delivered to stations that burn whatever arrives.
+A module tracks either a resource or a category: flip its *Tracks* switch to *Category*, then pick
+one or *New category…*: a name, an icon (any signal), the module's Type and its **members** (the
+goods it groups). Category stations are named `[category marker][icon]…` instead of `[good]…`, so
+every provider and requester of a category shares one name and one train schedule.
+
+- **Loading** module + category: ships any mix of the members. A wagon is ready once the members
+  in its buffer, counted in stacks, fill as many slots as the wagon has.
+- **Unloading** module + category: accepts any good. Solids: a wagon's buffer is ready once it has
+  as many **free slots** as the wagon. Fluids: ready only once the tank is **completely empty**, as
+  a tank can't take a second fluid on top of the first.
+- **Multi-resource** module: a typed probe can be pinned to a category instead of a good. The
+  category is then one of its resources, requested as a whole like the others.
+- Changing a category's icon renames all its stations (the editor warns how many first); its name
+  is free text. Categories travel with blueprints and copy/paste, and are recreated by icon in
+  another save. A category station is never a storage one.
+- The overview screen filters by category, and a resource filter also finds the categories that
+  contain it.
+
 ## Shared features
 
 - **Enable gate** ("enable when") on both combinators: pick a signal + comparator + value; while the

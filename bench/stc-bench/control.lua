@@ -48,7 +48,21 @@ local BAYS = {
   { role = "load",   kind = "fluid", good = "water",        wagons = 1 },
   { role = "unload", kind = "fluid", good = "water",        wagons = 1 },
   { role = "load",   kind = "item",  good = "copper-plate", wagons = 2, heads = 2 },
+  -- A custom category: two providers offer different goods under one name, a
+  -- requester and a typed multi accept whatever arrives.
+  { role = "load",   kind = "item",  good = "coal",         wagons = 2, category = "fuel" },
+  { role = "load",   kind = "item",  good = "wood",         wagons = 2, category = "fuel" },
+  { role = "unload", kind = "item",  category = "fuel",     wagons = 2 },
+  { role = "typed",  kind = "item",  typed = { { good = "iron-plate", slots = { 1 } },
+                                               { category = "fuel", slots = { 1, 2 } } }, wagons = 2 },
 }
+
+-- Categories as a blueprint carries them (resolved by icon, created if absent).
+local CATEGORIES = {
+  fuel = { name = "Fuel", icon = { type = "virtual", name = "signal-F" }, kind = "item",
+           members = { "coal", "wood" } },
+}
+local CATEGORY_TAG = { fuel = "[virtual-signal=stc2-category][virtual-signal=signal-F]" }
 
 local function create(s, spec)
   spec.force = spec.force or "player"
@@ -76,14 +90,18 @@ local function revive(s, name, position, tags, direction)
   return e
 end
 
--- Station names exactly as STC builds them (build_station_name, wagon_run).
-local function good_tag(kind, good) return "[" .. kind .. "=" .. good .. "]" end
-local function wagon_tag(kind) return (kind == "fluid") and "[item=fluid-wagon]" or "[item=cargo-wagon]" end
-local function load_name(kind, good, wagons)
-  return good_tag(kind, good) .. "[virtual-signal=stc2-load]" .. string.rep(wagon_tag(kind), wagons)
+-- Station names exactly as STC builds them (build_station_name, wagon_run). A
+-- category bay is named after its category, not its good.
+local function good_tag(bay)
+  if bay.category then return CATEGORY_TAG[bay.category] end
+  return "[" .. bay.kind .. "=" .. bay.good .. "]"
 end
-local function unload_name(kind, good, wagons)
-  return good_tag(kind, good) .. string.rep(wagon_tag(kind), wagons) .. "[virtual-signal=stc2-unload]"
+local function wagon_tag(kind) return (kind == "fluid") and "[item=fluid-wagon]" or "[item=cargo-wagon]" end
+local function load_name(bay)
+  return good_tag(bay) .. "[virtual-signal=stc2-load]" .. string.rep(wagon_tag(bay.kind), bay.wagons)
+end
+local function unload_name(bay)
+  return good_tag(bay) .. string.rep(wagon_tag(bay.kind), bay.wagons) .. "[virtual-signal=stc2-unload]"
 end
 
 -- === Rails ==================================================================
@@ -181,6 +199,8 @@ local function main_tags(bay, direction)
     wagon_type = (bay.kind == "fluid") and "fluid-wagon" or "cargo-wagon", wagon_quality = "normal",
     max_trains = 1, link_train_count = true, train_stop_name = true, name_wagon_count = true,
     link_priority = true, priority_level = "medium",
+    cat_mode = bay.category ~= nil,
+    category_def = bay.category and CATEGORIES[bay.category] or nil,
   } }
 end
 
@@ -207,8 +227,8 @@ local function spawn_train(s, bx, y_stop, bay)
   local train = front.train
   if #train.carriages ~= bay.wagons + #locos then error("stc-bench: carriages did not couple") end
   train.schedule = { current = 1, records = {
-    { station = load_name(bay.kind, bay.good, bay.wagons),   wait_conditions = { { type = "full",  compare_type = "or" } } },
-    { station = unload_name(bay.kind, bay.good, bay.wagons), wait_conditions = { { type = "empty", compare_type = "or" } } },
+    { station = load_name(bay),   wait_conditions = { { type = "full",  compare_type = "or" } } },
+    { station = unload_name(bay), wait_conditions = { { type = "empty", compare_type = "or" } } },
   } }
   train.manual_mode = false
 end
@@ -250,7 +270,9 @@ local function build_bay_equipment(s, bx, y_stop, bay, stop)
   if bay.role == "typed" then
     for i, t in ipairs(bay.typed) do
       for _, k in ipairs(t.slots) do
-        probe("stc-typed-probe", bx + 12.5 + i, k, { stc2_typed = { name = t.good, quality = "normal" } })
+        local pin = t.category and { category_def = CATEGORIES[t.category], fluid = false }
+                    or { name = t.good, quality = "normal" }
+        probe("stc-typed-probe", bx + 12.5 + i, k, { stc2_typed = pin })
       end
     end
   else
@@ -261,8 +283,8 @@ end
 -- The name a bay's stop starts with; STC renames it on its first refresh, and a
 -- multi stop only carries a resource's name while it requests that resource.
 local function initial_name(bay)
-  if bay.role == "load" then return load_name(bay.kind, bay.good, bay.wagons) end
-  if bay.role == "unload" then return unload_name(bay.kind, bay.good, bay.wagons) end
+  if bay.role == "load" then return load_name(bay) end
+  if bay.role == "unload" then return unload_name(bay) end
   return "stc-bench multi"
 end
 
@@ -398,12 +420,14 @@ remote.add_interface("stc-bench", {
 -- A readable label per bay setup, e.g. "typed iron-plate+copper-plate x2".
 local function bay_label(spec)
   local what = spec.good
+  if not what and spec.category then what = "category:" .. spec.category end
   if spec.goods then what = table.concat(spec.goods, "+") end
   if spec.typed then
     local t = {}
-    for i, x in ipairs(spec.typed) do t[i] = x.good end
+    for i, x in ipairs(spec.typed) do t[i] = x.good or ("category:" .. x.category) end
     what = table.concat(t, "+")
   end
+  if spec.role == "load" and spec.category then what = what .. " for category:" .. spec.category end
   return spec.role .. " " .. what .. " x" .. spec.wagons
 end
 
@@ -418,7 +442,9 @@ script.on_event(defines.events.on_train_changed_state, function(event)
   local n = storage.stop_label[t.station.unit_number] or t.station.backer_name
   -- A multi stop still carries the requested good's name when the train lands.
   if n:sub(1, 5) == "multi" or n:sub(1, 5) == "typed" then
-    n = n .. " <- " .. (t.station.backer_name:match("%[item=([^%]]+)%]") or "?")
+    local name = t.station.backer_name
+    n = n .. " <- " .. (name:find("stc2-category", 1, true) and "category"
+                        or name:match("%[item=([^%]]+)%]") or "?")
   end
   storage.arrivals[n] = (storage.arrivals[n] or 0) + 1
 end)

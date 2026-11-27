@@ -352,6 +352,11 @@ data:extend({
     icon = "__smart-train-combinator__/graphics/storage-icon.png", icon_size = 64,
     subgroup = "stc2-signals", order = "c",
   },
+  {
+    type = "virtual-signal", name = "stc2-category",
+    icon = "__smart-train-combinator__/graphics/category-icon.png", icon_size = 64,
+    subgroup = "stc2-signals", order = "d",
+  },
 })
 
 -- ---------------------------------------------------------------------------

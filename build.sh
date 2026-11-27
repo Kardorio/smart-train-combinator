@@ -43,6 +43,7 @@ CONTENTS=(
   graphics
   locale
   prototypes
+  scripts
 )
 
 # Semver du mod + version du jeu ciblée, lus dans info.json (source de vérité).

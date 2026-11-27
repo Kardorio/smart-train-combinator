@@ -14,29 +14,53 @@ le stockage de la gare dans le même pot.
   (fixée à une ressource, tampon indépendant). Une sonde par wagon. Les deux types
   ne se mélangent pas sur un même module.
 
-## ⚠️ Limite Lua des 200 locales — À LIRE AVANT D'AJOUTER DU CODE
+## Découpage du runtime et limite des 200 locales
 
-`control.lua` est à **198/200** variables locales top-level (98 fonctions + 100
-constantes, ~3400 lignes).
+Depuis la 1.11.0, le runtime est découpé (une dépendance à sens unique, aucun cycle) :
 
-`MAXVARS = 200` est une limite du **compilateur Lua**, par fonction — et le corps
-d'un fichier est lui-même une fonction. Comme tout est déclaré au niveau du
-fichier, rien ne libère jamais son slot. Dépasser = **erreur de compilation**, le
-mod ne charge plus du tout :
+| Fichier | Rôle | Locales top-level |
+| --- | --- | --- |
+| `scripts/constants.lua` | noms d'entités, enums, noms d'éléments GUI | ~82 |
+| `scripts/categories.lua` | catégories custom (`CAT`) | ~4 |
+| `scripts/core.lua` | état, parcours des fils, évaluation, dispatch, nommage — **aucune GUI** | ~72 |
+| `scripts/gui.lua` | fenêtres du module, moniteur, vue d'ensemble, éditeur de catégorie (`CATG`) | ~137 |
+| `control.lua` | enregistrement des événements, interface remote, commandes | ~110 |
 
-```
-too many local variables (limit is 200) in main function
-```
+Chaque fichier importe ce qu'il utilise par une locale par nom
+(`local X = C.X`) et exporte par sa table `return { … }` : un nom ajouté à un
+module doit être ajouté à son `return` pour être visible ailleurs.
 
-**N'ajoute jamais un `local` au top-level de `control.lua`.** Regroupe dans une
-table existante :
+`MAXVARS = 200` reste une limite du **compilateur Lua** par fichier : dépasser =
+`too many local variables (limit is 200) in main function`, le mod ne charge plus.
+`gui.lua` est le plus chargé ; y regrouper les nouveaux helpers dans une table
+(`CATG`, `M`, `BUF` dans le cœur) plutôt que d'ajouter des `local function`.
 
-- `BUF` (~l.427) — helpers de tampon (`BUF.of_probe`, `BUF.share`, `BUF.units`)
-- `M` (~l.106) — noms d'éléments GUI du moniteur et de l'historique
+Contrôle rapide d'un nom oublié lors d'un déplacement de code : lister les
+globales lues par chaque fichier (`luac -p -l -l f.lua | grep ETTABUP.*_ENV`) ;
+tout autre nom que les globales Factorio/Lua est une locale manquante.
 
-Une table ne coûte **qu'une** locale quel que soit le nombre de champs. À terme, la
-vraie solution est de découper le fichier avec `require` : chaque fichier retrouve
-son propre budget de 200.
+## Catégories custom
+
+Une catégorie (`storage.categories`, par force) regroupe des ressources
+interchangeables sous un même nom de gare `[virtual-signal=stc2-category][icône]…`.
+L'**icône est l'identité** (unique par force) ; l'id interne ne sort jamais de la
+partie : plans et copier-coller transportent la catégorie par valeur
+(`CAT.snapshot`) et la retrouvent ou la recréent par icône (`CAT.resolve`).
+
+- Un module simple suit **soit** un objet, **soit** une catégorie (`state.cat_mode`,
+  interrupteur « Suivi ») ; basculer efface l'autre choix.
+- La catégorie porte ses **membres** (`c.members`, au moins un) : un chargement
+  compte les membres présents, en piles, par les signaux de la sonde
+  (`BUF.cat_stock`) et part quand ils remplissent un wagon, mélangés.
+- Déchargement + catégorie : lit les **emplacements libres** des coffres
+  (`count_empty_stacks`, pas les signaux) ; un fluide exige une cuve vide.
+- MULTI : seulement via une sonde typée fixée à la catégorie (clé
+  `category:<id>` dans le dispatch, `per_good[].key`).
+- Jamais combinée au marqueur de stockage.
+
+Le banc (`bench/stc-bench`) contient des quais catégorie (charbon et bois pour
+« Fuel », un demandeur et un MULTI typé) : le journal de `measure` doit montrer
+des arrivées sur `unload category:fuel` et `typed … <- category`.
 
 ## Vérifier avant de livrer
 
@@ -69,9 +93,9 @@ symlink fonctionne.
 
 `bench/stc-bench/` est un mod de dev, jamais publié (hors de l'allowlist de
 `build.sh`) : il construit `LOOPS` boucles ferroviaires à sens unique (6 par
-défaut, soit 102 gares et 54 trains). Chaque boucle porte un quai par cas de
+défaut, soit 126 gares et 66 trains). Chaque boucle porte un quai par cas de
 figure (`BAYS`) : module simple en chargement/déchargement d'objets ou de fluides,
-à 1 ou 2 wagons, MULTI à tampon partagé, MULTI à sondes typées, trains à une ou
+à 1 ou 2 wagons, MULTI à tampon partagé, MULTI à sondes typées, catégories, trains à une ou
 deux locomotives. Les rails sont posés avec `LuaRailEnd.get_rail_extensions` (la
 géométrie du planificateur), jamais à des positions codées en dur. Chaque train
 démarre garé dans son quai de chargement : un train n'attend jamais sur la voie.

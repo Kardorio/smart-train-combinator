@@ -59,6 +59,15 @@ Best for **many resources**, and the way to do **multiple fluids** (each fluid g
 
 ➡ **[Copy the blueprint string](https://raw.githubusercontent.com/kardagan/factorio-smart-train-combinator/main/docs/blueprints/mode3.txt)** (the page holds nothing but the string — select all, copy, paste in game)
 
+## Custom categories
+
+A **category** groups interchangeable goods under one station name — e.g. a *Fuel* category fed with coal from one outpost and wood from another, delivered to stations that burn whatever arrives. A module tracks either a resource or a category: flip its *Tracks* switch, then create the category: a name, an icon (any signal), a Type and its **members**. Category stations are named `[category marker][icon]…`, so all providers and requesters of a category share one train schedule.
+
+- **Loading**: the module ships any mix of the members, once they fill a wagon's worth of slots.
+- **Unloading**: the module accepts any good. Solids are ready once a wagon's buffer has as many **free slots** as the wagon; fluids once the tank is **completely empty**.
+- **Multi-resource**: a typed probe can be pinned to a category, which then counts as one of its resources.
+- The overview screen filters by category.
+
 ## Shared features
 
 - **Enable gate** ("enable when") on both combinators: pick a signal + comparator + value; while the condition is false the module requests **0 trains** (the stop stays active). Ideal for fluids: request the next train only once the common pipe is empty (`[pipe fluid] = 0` — in 2.1 you can wire a pipe directly).
