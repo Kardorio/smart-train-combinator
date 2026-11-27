@@ -1,4 +1,25 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.11.0
+Date: 2026-11-27
+  Features:
+    - Custom categories: group interchangeable goods (e.g. coal and wood as "Fuel") under one
+      station name, so every provider and requester of the category shares one train schedule.
+      A category has a name, an icon (any signal), a Type and its members.
+    - The single module's new "Tracks" switch picks a resource or a category. A loading module
+      calls a train once any mix of the members fills a wagon; an unloading one once a wagon's
+      worth of slots is free, whatever fills the rest (a fluid tank must be empty).
+    - A typed probe can be pinned to a category, which the multi module then treats as one of
+      its resources.
+    - The overview filters by category; a resource filter also finds the categories that
+      contain it.
+    - The "get_models" remote interface reports a station's category (tag, name and icon).
+  Bugfixes:
+    - The multi module no longer starves a resource: among equally empty buffers, the one whose
+      train arrived longest ago is requested first, instead of always the first in the list.
+    - The multi module no longer idles on a resource no train answers: a request unanswered for
+      30 s is dropped and that resource is set aside for 30 s.
+
+---------------------------------------------------------------------------------------------------
 Version: 1.10.0
 Date: 2026-10-12
   Features:
