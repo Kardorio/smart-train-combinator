@@ -1,4 +1,11 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.12.0
+Date: 2026-12-08
+  Changes:
+    - A module wired to several train stops now shares its trains among them, one per stop
+      first, and its "Max trains" applies to each stop. Trains already on their way keep their
+      stop; a stop the module no longer drives gets its own train limit back.
+---------------------------------------------------------------------------------------------------
 Version: 1.11.0
 Date: 2026-11-27
   Features:
