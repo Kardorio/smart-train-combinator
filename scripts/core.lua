@@ -1337,6 +1337,77 @@ local function build_station_name(state)
   end
 end
 
+-- Several stops on one main share its trains: a wire carries one value to every
+-- stop, so each would call the full count. The limits are written on the stops
+-- instead. Trains already bound to a stop keep their place, the rest go one per
+-- stop before any stop gets a second. The single module's max is per stop.
+-- nil when there is a single stop.
+function BUF.split_limits(state)
+  local list = {}
+  for _, stop in pairs(state.stops or {}) do
+    if stop.valid then list[#list + 1] = stop end
+  end
+  if #list < 2 then return nil end
+  table.sort(list, function(a, b) return a.unit_number < b.unit_number end)
+  local cap = (not is_multi(state) and (state.max_trains or -1) >= 0) and state.max_trains or math.huge
+  local left = math.max(0, state.trains_call or 0)
+  local lim = {}
+  for i, stop in ipairs(list) do
+    lim[i] = math.min(stop.trains_count, left, cap)
+    left = left - lim[i]
+  end
+  while left > 0 do
+    local low, next_low, at = math.huge, math.huge, {}
+    for i = 1, #list do
+      if lim[i] < low then
+        next_low, low, at = low, lim[i], { i }
+      elseif lim[i] == low then
+        at[#at + 1] = i
+      elseif lim[i] < next_low then
+        next_low = lim[i]
+      end
+    end
+    local step = math.min(next_low - low, math.floor(left / #at))
+    if step == 0 then
+      for k = 1, left do lim[at[k]] = lim[at[k]] + 1 end
+      left = 0
+    else
+      for _, i in ipairs(at) do lim[i] = lim[i] + step end
+      left = left - step * #at
+    end
+  end
+  local out = {}
+  for i, stop in ipairs(list) do out[stop.unit_number] = lim[i] end
+  return out
+end
+
+-- How many stops share the single module's max: all of them while it drives
+-- their limits, otherwise the max caps its one output signal.
+function BUF.driven_stops(state)
+  if not state.link_train_count then return 1 end
+  local n = 0
+  for _, stop in pairs(state.stops or {}) do
+    if stop.valid then n = n + 1 end
+  end
+  return math.max(1, n)
+end
+
+-- A stop whose limit this main wrote and no longer writes (unwired, back to a
+-- single stop, link turned off, main removed) gets its own limit back and reads
+-- the wire again, as a stop left by a main always did.
+function BUF.release_split(state, keep)
+  for un, stop in pairs(state.split_stops or {}) do
+    if not (keep and keep[un]) then
+      if stop.valid then
+        stop.trains_limit = nil
+        local cb = stop.get_control_behavior()
+        if cb then cb.set_trains_limit = true end
+      end
+      state.split_stops[un] = nil
+    end
+  end
+end
+
 -- Each property is written only when the stop does not already hold it. Reading
 -- back (rather than caching) keeps a stop the player edited by hand corrected on
 -- the next pass, and a rename raises on_entity_renamed for every mod listening.
@@ -1344,13 +1415,21 @@ local function drive_station(state)
   local name = state.train_stop_name and build_station_name(state) or nil
   local limit = state.link_train_count and true or false
   local prio  = state.link_priority and true or false
+  local split = limit and BUF.split_limits(state) or nil
+  BUF.release_split(state, split)
+  if split then state.split_stops = state.split_stops or {} end
   for _, stop in pairs(state.stops or {}) do
     if stop.valid then
       local cb = stop.get_or_create_control_behavior()
       if cb then
         if name and stop.backer_name ~= name then stop.backer_name = name end
-        if cb.set_trains_limit ~= limit then cb.set_trains_limit = limit end
-        if limit and BUF.signal_key(cb.trains_limit_signal) ~= BUF.signal_key(state.output_signal) then
+        local by_wire = limit and not split
+        if cb.set_trains_limit ~= by_wire then cb.set_trains_limit = by_wire end
+        if split then
+          local n = split[stop.unit_number]
+          if stop.trains_limit ~= n then stop.trains_limit = n end
+          state.split_stops[stop.unit_number] = stop
+        elseif limit and BUF.signal_key(cb.trains_limit_signal) ~= BUF.signal_key(state.output_signal) then
           cb.trains_limit_signal = state.output_signal
         end
         if cb.set_priority ~= prio then cb.set_priority = prio end
@@ -1399,6 +1478,7 @@ local function refresh(state)
     state.error = "stop-conflict"
     state.eval, state.eval_multi = blank_eval(), { per_good = {} }
     state.trains_call = 0
+    BUF.release_split(state, nil)
     write_output(state)
     return
   end
@@ -1480,7 +1560,7 @@ local function refresh(state)
   end
 
   local trains = eval.raw
-  if state.max_trains and state.max_trains ~= -1 then trains = math.min(trains, state.max_trains) end
+  if state.max_trains and state.max_trains ~= -1 then trains = math.min(trains, state.max_trains * BUF.driven_stops(state)) end
   if not gate_open(state) then trains = 0 end
   state.trains_call = trains
   state.current_priority = compute_priority(state)
@@ -1593,6 +1673,7 @@ return {
   read_tracked_signal = read_tracked_signal,
   refresh = refresh,
   station_category = BUF.category,
+  release_stops = BUF.release_split,
   update_overlay = update_overlay,
   wagon_filter = wagon_filter,
   walk_network = walk_network,

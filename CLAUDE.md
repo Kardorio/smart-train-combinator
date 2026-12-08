@@ -93,10 +93,10 @@ symlink fonctionne.
 
 `bench/stc-bench/` est un mod de dev, jamais publié (hors de l'allowlist de
 `build.sh`) : il construit `LOOPS` boucles ferroviaires à sens unique (6 par
-défaut, soit 126 gares et 66 trains). Chaque boucle porte un quai par cas de
+défaut, soit 150 gares et 78 trains). Chaque boucle porte un quai par cas de
 figure (`BAYS`) : module simple en chargement/déchargement d'objets ou de fluides,
-à 1 ou 2 wagons, MULTI à tampon partagé, MULTI à sondes typées, catégories, trains à une ou
-deux locomotives. Les rails sont posés avec `LuaRailEnd.get_rail_extensions` (la
+à 1 ou 2 wagons, MULTI à tampon partagé, MULTI à sondes typées, catégories, deux gares sur un même module
+(`share`, acier), trains à une ou deux locomotives. Les rails sont posés avec `LuaRailEnd.get_rail_extensions` (la
 géométrie du planificateur), jamais à des positions codées en dur. Chaque train
 démarre garé dans son quai de chargement : un train n'attend jamais sur la voie.
 
@@ -113,6 +113,16 @@ vérifie que le module le voit : à relancer après toute retouche du cache des 
 
 Sans le mod Quality, la qualité `normal` est `hidden` : ne jamais filtrer
 `prototypes.quality` sur ce champ.
+
+## Plusieurs gares sur un module
+
+Un fil porte une seule valeur à toutes les gares : avec plusieurs gares, chacune
+appellerait le compte entier. Le module écrit donc lui-même la limite manuelle
+de chaque gare (`stop.trains_limit`, `BUF.split_limits`) et décoche la limite par
+circuit ; les trains déjà en route gardent leur place, le reste va un par gare.
+Une gare qu'il ne pilote plus (débranchée, gare unique, limite décochée, module
+retiré, conflit) retrouve sa limite et relit le fil (`BUF.release_split`). Le
+journal du banc (`shared {…}`) montre les limites des deux paires de la boucle 1.
 
 ## Cache du parcours des fils
 

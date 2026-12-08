@@ -721,6 +721,7 @@ script.on_event(defines.events.on_tick, function(event)
         due[un] = nil
       elseif not (state.entity and state.entity.valid) then
         due[un] = nil
+        core.release_stops(state, nil)
         storage.mains[un] = nil
       else
         -- Every deep_every-th pass, a deep refresh: rewalk the wires and rewrite the
@@ -811,7 +812,7 @@ local function on_removed(event)
       local tap = (st and st.power and st.power.valid) and st.power
         or e.surface.find_entities_filtered({ name = POWER, position = e.position, radius = 0.5 })[1]
       if tap then tap.destroy() end
-      if st then clear_overlay(st) end
+      if st then clear_overlay(st); core.release_stops(st, nil) end
       storage.mains[e.unit_number] = nil
     elseif e.name == TYPED then
       storage.typed[e.unit_number] = nil

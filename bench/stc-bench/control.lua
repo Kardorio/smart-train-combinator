@@ -55,6 +55,13 @@ local BAYS = {
   { role = "unload", kind = "item",  category = "fuel",     wagons = 2 },
   { role = "typed",  kind = "item",  typed = { { good = "iron-plate", slots = { 1 } },
                                                { category = "fuel", slots = { 1, 2 } } }, wagons = 2 },
+  -- One main drives two stops on one shared stock (`share` reuses the previous
+  -- bay's main, and its chests join the previous bay's): it must spread its
+  -- trains over both stops instead of calling the full count at each.
+  { role = "load",   kind = "item",  good = "steel-plate",  wagons = 1, max_trains = 1 },
+  { role = "load",   kind = "item",  good = "steel-plate",  wagons = 1, share = true },
+  { role = "unload", kind = "item",  good = "steel-plate",  wagons = 1, max_trains = 1 },
+  { role = "unload", kind = "item",  good = "steel-plate",  wagons = 1, share = true },
 }
 
 -- Categories as a blueprint carries them (resolved by icon, created if absent).
@@ -197,7 +204,7 @@ local function main_tags(bay, direction)
   return { stc2 = {
     kind = bay.kind, direction = direction, icon = bay.good, icon_quality = "normal",
     wagon_type = (bay.kind == "fluid") and "fluid-wagon" or "cargo-wagon", wagon_quality = "normal",
-    max_trains = 1, link_train_count = true, train_stop_name = true, name_wagon_count = true,
+    max_trains = bay.max_trains or 1, link_train_count = true, train_stop_name = true, name_wagon_count = true,
     link_priority = true, priority_level = "medium",
     cat_mode = bay.category ~= nil,
     category_def = bay.category and CATEGORIES[bay.category] or nil,
@@ -233,7 +240,7 @@ local function spawn_train(s, bx, y_stop, bay)
   train.manual_mode = false
 end
 
-local function build_bay_equipment(s, bx, y_stop, bay, stop)
+local function build_bay_equipment(s, bx, y_stop, bay, stop, prev)
   local loading = (bay.role == "load")
   local fluid = (bay.kind == "fluid")
 
@@ -252,6 +259,12 @@ local function build_bay_equipment(s, bx, y_stop, bay, stop)
   for k = 1, bay.wagons do
     local wy = wagon_y(y_stop, k)
     buffers[k] = fluid and fluid_slot(s, bx, wy, loading, bay.good) or item_slot(s, bx, wy, loading, bay.good)
+  end
+
+  if bay.share then
+    wire(prev.main, W.circuit_red, stop, W.circuit_red)
+    for k = 1, bay.wagons do wire(prev.buffers[k], W.circuit_red, buffers[k], W.circuit_red) end
+    return prev.main, buffers
   end
 
   local main
@@ -278,6 +291,7 @@ local function build_bay_equipment(s, bx, y_stop, bay, stop)
   else
     for k = 1, bay.wagons do probe("stc2-buffer-probe", bx + 13.5, k) end
   end
+  return main, buffers
 end
 
 -- The name a bay's stop starts with; STC renames it on its first refresh, and a
@@ -290,7 +304,7 @@ end
 
 -- From the diverge point on the top trunk: a right turn down, the bay's straight
 -- section with its stop, a right turn into the bottom trunk.
-local function build_bay(s, e, bay)
+local function build_bay(s, e, bay, prev)
   e = turn_right(s, e)
   e = straight(s, e, 2)
   if not try_signal(s, e) then error("stc-bench: no room for a bay entry signal") end
@@ -303,9 +317,9 @@ local function build_bay(s, e, bay)
   local y_stop = y_end - 3
   local stop = create(s, { name = "train-stop", position = { bx - 2, y_stop }, direction = D.south })
   stop.backer_name = initial_name(bay)
-  build_bay_equipment(s, bx, y_stop, bay, stop)
+  local main, buffers = build_bay_equipment(s, bx, y_stop, bay, stop, prev)
   if bay.role == "load" then spawn_train(s, bx, y_stop, bay) end
-  return { stop = stop, bx = bx, y_stop = y_stop }
+  return { stop = stop, bx = bx, y_stop = y_stop, main = main, buffers = buffers }
 end
 
 local function build_loop(s, x0, top)
@@ -329,7 +343,7 @@ local function build_loop(s, x0, top)
   e = turn_right(s, e)
 
   local bays = {}
-  for k, bay in ipairs(BAYS) do bays[k] = build_bay(s, diverges[k], bay) end
+  for k, bay in ipairs(BAYS) do bays[k] = build_bay(s, diverges[k], bay, bays[k - 1]) end
 
   -- Bottom trunk, west to the loop's start column. Each bay merges at the x of
   -- its diverge point; the signal after the merge goes on the first free spot.
@@ -428,6 +442,7 @@ local function bay_label(spec)
     what = table.concat(t, "+")
   end
   if spec.role == "load" and spec.category then what = what .. " for category:" .. spec.category end
+  if spec.max_trains then what = what .. " shared A" elseif spec.share then what = what .. " shared B" end
   return spec.role .. " " .. what .. " x" .. spec.wagons
 end
 
@@ -461,6 +476,15 @@ script.on_nth_tick(1800, function()
   end
   local total = 0
   for _, n in pairs(storage.arrivals or {}) do total = total + n end
+  -- Shared stops of the first loop: their limits must add up to what the main calls.
+  local shared = {}
+  for _, b in pairs(storage.bays or {}) do
+    if b.loop == 1 and (b.spec.max_trains or b.spec.share) and b.stop.valid then
+      shared[#shared + 1] = b.spec.role .. (b.spec.share and "B" or "A") .. " limit " .. b.stop.trains_limit
+        .. " count " .. b.stop.trains_count
+    end
+  end
   log("stc-bench tick " .. game.tick .. " trains " .. serpent.line(states) .. " arrivals " .. total
-    .. " by stop " .. serpent.line(storage.arrivals))
+    .. " by stop " .. serpent.line(storage.arrivals)
+    .. " shared " .. serpent.line(shared))
 end)
