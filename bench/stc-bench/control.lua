@@ -62,6 +62,14 @@ local BAYS = {
   { role = "load",   kind = "item",  good = "steel-plate",  wagons = 1, share = true },
   { role = "unload", kind = "item",  good = "steel-plate",  wagons = 1, max_trains = 1 },
   { role = "unload", kind = "item",  good = "steel-plate",  wagons = 1, share = true },
+  -- One fluid at two temperatures: each pair must keep to its own stops (the
+  -- temperature is in the station name), and a typed multi tells them apart.
+  { role = "load",   kind = "fluid", good = "steam", temperature = 500, wagons = 1 },
+  { role = "unload", kind = "fluid", good = "steam", temperature = 500, wagons = 1 },
+  { role = "load",   kind = "fluid", good = "steam", temperature = 165, wagons = 1 },
+  { role = "unload", kind = "fluid", good = "steam", temperature = 165, wagons = 1 },
+  { role = "typed",  kind = "fluid", typed = { { good = "steam", temperature = 500, slots = { 1 } },
+                                               { good = "steam", temperature = 165, slots = { 2 } } }, wagons = 2 },
 }
 
 -- Categories as a blueprint carries them (resolved by icon, created if absent).
@@ -102,6 +110,7 @@ end
 local function good_tag(bay)
   if bay.category then return CATEGORY_TAG[bay.category] end
   return "[" .. bay.kind .. "=" .. bay.good .. "]"
+    .. (bay.temperature and ("[virtual-signal=signal-thermometer-red]" .. bay.temperature) or "")
 end
 local function wagon_tag(kind) return (kind == "fluid") and "[item=fluid-wagon]" or "[item=cargo-wagon]" end
 local function load_name(bay)
@@ -188,13 +197,13 @@ local function item_slot(s, bx, wy, loading, good)
   return chests[1]
 end
 
-local function fluid_slot(s, bx, wy, loading, good)
+local function fluid_slot(s, bx, wy, loading, good, temperature)
   local py = wy - 2.5
   create(s, { name = "pump", position = { bx + 2, py }, direction = loading and D.west or D.east })
   local t1 = create(s, { name = "storage-tank", position = { bx + 4.5, py + 1 }, direction = D.north })
   local t2 = create(s, { name = "storage-tank", position = { bx + 6.5, py + 4 }, direction = D.north })
   local ip = create(s, { name = "infinity-pipe", position = { bx + 8.5, py + 5 } })
-  ip.set_infinity_pipe_filter(loading and { name = good, percentage = 1, mode = "at-least" }
+  ip.set_infinity_pipe_filter(loading and { name = good, percentage = 1, mode = "at-least", temperature = temperature }
                                        or { name = good, percentage = 0, mode = "exactly" })
   wire(t1, W.circuit_red, t2, W.circuit_red)
   return t1
@@ -203,6 +212,7 @@ end
 local function main_tags(bay, direction)
   return { stc2 = {
     kind = bay.kind, direction = direction, icon = bay.good, icon_quality = "normal",
+    temperature = bay.temperature,
     wagon_type = (bay.kind == "fluid") and "fluid-wagon" or "cargo-wagon", wagon_quality = "normal",
     max_trains = bay.max_trains or 1, link_train_count = true, train_stop_name = true, name_wagon_count = true,
     link_priority = true, priority_level = "medium",
@@ -215,7 +225,8 @@ local function multi_tags(bay)
   local goods = {}
   for i, g in ipairs(bay.goods or {}) do goods[i] = { name = g, quality = "normal" } end
   return { stc2 = {
-    kind = bay.kind, wagon_type = "cargo-wagon", wagon_quality = "normal", goods = goods,
+    kind = bay.kind, wagon_type = (bay.kind == "fluid") and "fluid-wagon" or "cargo-wagon",
+    wagon_quality = "normal", goods = goods,
     link_priority = true, priority_level = "medium",
   } }
 end
@@ -258,7 +269,15 @@ local function build_bay_equipment(s, bx, y_stop, bay, stop, prev)
   local buffers = {}
   for k = 1, bay.wagons do
     local wy = wagon_y(y_stop, k)
-    buffers[k] = fluid and fluid_slot(s, bx, wy, loading, bay.good) or item_slot(s, bx, wy, loading, bay.good)
+    -- a typed bay's slot holds the good pinned on that slot's typed probe
+    local good, temp = bay.good, bay.temperature
+    for _, t in ipairs(bay.typed or {}) do
+      for _, sk in ipairs(t.slots) do
+        if sk == k and t.good then good, temp = t.good, t.temperature end
+      end
+    end
+    buffers[k] = (fluid and good) and fluid_slot(s, bx, wy, loading, good, temp)
+                 or item_slot(s, bx, wy, loading, bay.good)
   end
 
   if bay.share then
@@ -284,7 +303,7 @@ local function build_bay_equipment(s, bx, y_stop, bay, stop, prev)
     for i, t in ipairs(bay.typed) do
       for _, k in ipairs(t.slots) do
         local pin = t.category and { category_def = CATEGORIES[t.category], fluid = false }
-                    or { name = t.good, quality = "normal" }
+                    or { name = t.good, quality = "normal", fluid = fluid, temperature = t.temperature }
         probe("stc-typed-probe", bx + 12.5 + i, k, { stc2_typed = pin })
       end
     end
@@ -433,12 +452,14 @@ remote.add_interface("stc-bench", {
 
 -- A readable label per bay setup, e.g. "typed iron-plate+copper-plate x2".
 local function bay_label(spec)
-  local what = spec.good
+  local what = spec.good and (spec.good .. (spec.temperature and ("@" .. spec.temperature) or ""))
   if not what and spec.category then what = "category:" .. spec.category end
   if spec.goods then what = table.concat(spec.goods, "+") end
   if spec.typed then
     local t = {}
-    for i, x in ipairs(spec.typed) do t[i] = x.good or ("category:" .. x.category) end
+    for i, x in ipairs(spec.typed) do
+      t[i] = x.good and (x.good .. (x.temperature and ("@" .. x.temperature) or "")) or ("category:" .. x.category)
+    end
     what = table.concat(t, "+")
   end
   if spec.role == "load" and spec.category then what = what .. " for category:" .. spec.category end
@@ -458,8 +479,10 @@ script.on_event(defines.events.on_train_changed_state, function(event)
   -- A multi stop still carries the requested good's name when the train lands.
   if n:sub(1, 5) == "multi" or n:sub(1, 5) == "typed" then
     local name = t.station.backer_name
+    local fl, temp = name:match("%[fluid=([^%]]+)%]%[virtual%-signal=signal%-thermometer%-red%](%-?%d+)")
     n = n .. " <- " .. (name:find("stc2-category", 1, true) and "category"
-                        or name:match("%[item=([^%]]+)%]") or "?")
+                        or (fl and (fl .. "@" .. temp))
+                        or name:match("%[item=([^%]]+)%]") or name:match("%[fluid=([^%]]+)%]") or "?")
   end
   storage.arrivals[n] = (storage.arrivals[n] or 0) + 1
 end)
@@ -484,7 +507,16 @@ script.on_nth_tick(1800, function()
         .. " count " .. b.stop.trains_count
     end
   end
+  -- Fluid temperature bays of the first loop: the name STC gives each stop.
+  local temps = {}
+  for _, b in pairs(storage.bays or {}) do
+    local tb = b.spec.temperature or (b.spec.typed and b.spec.kind == "fluid")
+    if b.loop == 1 and tb and b.stop.valid then
+      temps[#temps + 1] = bay_label(b.spec) .. " = " .. b.stop.backer_name
+    end
+  end
   log("stc-bench tick " .. game.tick .. " trains " .. serpent.line(states) .. " arrivals " .. total
     .. " by stop " .. serpent.line(storage.arrivals)
-    .. " shared " .. serpent.line(shared))
+    .. " shared " .. serpent.line(shared)
+    .. " temps " .. serpent.line(temps))
 end)

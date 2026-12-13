@@ -42,6 +42,7 @@ local LINK_WC = C.LINK_WC
 local M = C.M
 local MAIN = C.MAIN
 local MAXF = C.MAXF
+local TEMP = C.TEMP
 local MAX_GOODS = C.MAX_GOODS
 local MONITOR = C.MONITOR
 local MON_CLOSE = C.MON_CLOSE
@@ -127,7 +128,7 @@ local CATUI = C.CATUI
 local function typed_out(r)
   if not r then return nil end
   if CAT.get(r.category) then return { category_def = CAT.snapshot(r.category), fluid = r.fluid } end
-  if r.name then return { name = r.name, quality = r.quality, fluid = r.fluid } end
+  if r.name then return { name = r.name, quality = r.quality, fluid = r.fluid, temperature = r.temperature } end
 end
 
 local function typed_in(r, force_index)
@@ -136,7 +137,8 @@ local function typed_in(r, force_index)
     local id = CAT.resolve(force_index, r.category_def)
     return id and { category = id, fluid = r.fluid } or {}
   end
-  return r.name and { name = r.name, quality = r.quality, fluid = r.fluid } or {}
+  return r.name and { name = r.name, quality = r.quality, fluid = r.fluid,
+                      temperature = r.fluid and TEMP.parse(r.temperature) or nil } or {}
 end
 
 remote.add_interface("smart-train-combinator", {
@@ -412,6 +414,49 @@ script.on_event(defines.events.on_gui_selection_state_changed, function(event)
   refresh_and_update(player, state)
 end)
 
+-- Multi module: rebuild the goods list from the whole grid (compact, keep the
+-- order), each fluid with the temperature typed under its slot. A fluid already
+-- listed is skipped: the shared probes read one signal per fluid, which cannot
+-- tell two temperatures apart (typed probes can). Changing the goods themselves
+-- invalidates the dispatch indices, so it is reset; a temperature alone is not.
+local function read_goods_grid(player, state)
+  local win = player.gui.screen[WINDOW]
+  local gt  = win and win["stc2-body"][CONTENT][GOODS_FRAME]
+  gt = gt and gt[GOODS_TABLE]
+  if not gt then return end
+  local is_fluid = (state.kind == KIND.FLUID)
+  local goods, seen = {}, {}
+  for i = 1, MAX_GOODS do
+    local el = gt[GOOD_BTN .. i]
+    local v = el and el.elem_value
+    if v then
+      if is_fluid then
+        local fname = (type(v) == "table" and v.name or v)
+        local tf = gt[TEMP.GOOD .. i]
+        if not seen[fname] then
+          seen[fname] = true
+          goods[#goods + 1] = { name = fname, quality = "normal",
+                                temperature = tf and TEMP.parse(tf.text) or nil }
+        end
+      else
+        goods[#goods + 1] = { name = v.name, quality = v.quality or "normal" }
+      end
+    end
+  end
+  local old, same = state.goods or {}, true
+  if #old ~= #goods then same = false end
+  for i = 1, #goods do
+    local o, g = old[i], goods[i]
+    if not (o and o.name == g.name and (o.quality or "normal") == g.quality) then same = false end
+  end
+  state.goods = goods
+  if not same then
+    state.request_queue = {}
+    state.active_request = nil
+    state.released_train_id = nil
+  end
+end
+
 script.on_event(defines.events.on_gui_elem_changed, function(event)
   local player = game.get_player(event.player_index)
   if not player then return end
@@ -466,7 +511,9 @@ script.on_event(defines.events.on_gui_elem_changed, function(event)
         storage.typed[un] = v and { name = v.name, quality = v.quality or "normal", fluid = false } or {}
         if row and row[TYPED_FLUID] then row[TYPED_FLUID].elem_value = nil end
       else
-        storage.typed[un] = v and { name = (type(v) == "table" and v.name or v), quality = "normal", fluid = true } or {}
+        local tf = row and row[TEMP.TYPED]
+        storage.typed[un] = v and { name = (type(v) == "table" and v.name or v), quality = "normal", fluid = true,
+                                    temperature = tf and TEMP.parse(tf.text) or nil } or {}
         if row and row[TYPED_ELEM] then row[TYPED_ELEM].elem_value = nil end
       end
       local cat_row = win and win["stc2-typed-body"]["stc2-typed-content"]["stc2-typed-cat-row"]
@@ -518,30 +565,7 @@ script.on_event(defines.events.on_gui_elem_changed, function(event)
     state.gate_signal2 = v and { type = v.type or "item", name = v.name, quality = v.quality or "normal" } or nil
     refresh_and_update(player, state)
   elseif name:sub(1, #GOOD_BTN) == GOOD_BTN then
-    -- Rebuild the goods list from the whole grid (compact, preserve order).
-    -- Editing the goods invalidates the FIFO indices, so reset the dispatch.
-    local win = player.gui.screen[WINDOW]
-    local gt  = win and win["stc2-body"][CONTENT][GOODS_FRAME]
-    gt = gt and gt[GOODS_TABLE]
-    if gt then
-      local is_fluid = (state.kind == KIND.FLUID)
-      local goods = {}
-      for i = 1, (MAX_GOODS) do
-        local el = gt[GOOD_BTN .. i]
-        local v = el and el.elem_value
-        if v then
-          if is_fluid then
-            goods[#goods + 1] = { name = (type(v) == "table" and v.name or v), quality = "normal" }
-          else
-            goods[#goods + 1] = { name = v.name, quality = v.quality or "normal" }
-          end
-        end
-      end
-      state.goods = goods
-      state.request_queue = {}
-      state.active_request = nil
-      state.released_train_id = nil
-    end
+    read_goods_grid(player, state)
     refresh_and_update(player, state)
   end
 end)
@@ -603,9 +627,22 @@ end)
 
 script.on_event(defines.events.on_gui_text_changed, function(event)
   local player = game.get_player(event.player_index)
+  if not player then return end
+  local ename = event.element.name
+  if ename == TEMP.TYPED then
+    -- typed-probe window: only a pinned fluid carries a temperature
+    local r = storage.typed[storage.typed_guis[player.index] or 0]
+    if r and r.fluid and r.name then r.temperature = TEMP.parse(event.element.text) end
+    return
+  end
   local state  = gui_state(event)
-  if not (player and state) then return end
-  if event.element.name == MAXF then
+  if not state then return end
+  if ename == TEMP.MAIN then
+    state.temperature = TEMP.parse(event.element.text)
+  elseif ename:sub(1, #TEMP.GOOD) == TEMP.GOOD then
+    if state.typed_mode then return end  -- typed temperatures live on the probes
+    read_goods_grid(player, state)
+  elseif event.element.name == MAXF then
     local n = tonumber(event.element.text)
     if n then state.max_trains = math.max(0, math.floor(n)) end
   elseif event.element.name == GATE_CONST then

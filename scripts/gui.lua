@@ -82,6 +82,8 @@ local level_index = core.level_index
 local quality_suffix = core.quality_suffix
 local refresh = core.refresh
 local station_category = core.station_category
+local station_temperature = core.station_temperature
+local TEMP = C.TEMP
 local wagon_filter = core.wagon_filter
 local walk_network = core.walk_network
 
@@ -100,7 +102,9 @@ local function good_caption(state)
   local cat = tracked_category(state)
   if cat then return (CAT.tag(cat) or "") .. " " end
   if not state.icon then return "" end
-  return state.kind == KIND.FLUID and ("[fluid=" .. state.icon .. "] ") or ("[item=" .. state.icon .. "] ")
+  return state.kind == KIND.FLUID
+    and ("[fluid=" .. state.icon .. "]" .. TEMP.tag(station_temperature(state)) .. " ")
+    or ("[item=" .. state.icon .. "] ")
 end
 
 -- Buffer fill as a percentage. This is the number the multi module's dispatch
@@ -184,6 +188,9 @@ local function update_base(player, state)
     cfg["stc2-good-lbl"].visible, cfg["stc2-good-flow"].visible = not cat_mode, not cat_mode
     cfg["stc2-cat-lbl"].visible, cfg["stc2-cat-flow"].visible = cat_mode, cat_mode
     cfg["stc2-cat-flow"][CATUI.EDIT].enabled = state.category ~= nil
+    local temp_vis = (state.kind == KIND.FLUID) and not cat_mode
+    local gf = cfg["stc2-good-flow"]
+    gf[TEMP.LBL].visible, gf[TEMP.MAIN].visible = temp_vis, temp_vis
   end
 
   -- error states take priority
@@ -216,6 +223,11 @@ local function update_base(player, state)
           local g = pg[i]
           if is_fluid then
             b.elem_value = (g and g.icon and prototypes.fluid[g.icon]) and g.icon or nil
+            local tf = gt[TEMP.GOOD .. i]
+            if tf then
+              tf.enabled = false
+              tf.text = (g and g.temperature) and tostring(g.temperature) or ""
+            end
           else
             b.elem_value = (g and g.icon and prototypes.item[g.icon]) and { name = g.icon, quality = g.quality or "normal" } or nil
           end
@@ -225,6 +237,7 @@ local function update_base(player, state)
     elseif gt then
       for i = 1, n do
         if gt[GOOD_BTN .. i] then gt[GOOD_BTN .. i].enabled = true end
+        if gt[TEMP.GOOD .. i] then gt[TEMP.GOOD .. i].enabled = true end
       end
       -- after leaving typed mode, restore the player's own goods into the grid
       if state.grid_forced then
@@ -233,6 +246,8 @@ local function update_base(player, state)
           if b then
             if is_fluid then
               b.elem_value = (g and g.name and prototypes.fluid[g.name]) and g.name or nil
+              local tf = gt[TEMP.GOOD .. i]
+              if tf then tf.text = (g and g.temperature) and tostring(g.temperature) or "" end
             else
               b.elem_value = (g and g.name and prototypes.item[g.name]) and { name = g.name, quality = g.quality or "normal" } or nil
             end
@@ -283,10 +298,11 @@ local function update_stop(player, state)
     -- good as a sample (works for both shared and typed-probe modes).
     local pg = (state.eval_multi or {}).per_good or {}
     if pg[1] and (pg[1].icon or pg[1].category) then
-      local si, sq, sc = state.icon, state.icon_quality, state.active_category
-      state.icon, state.icon_quality, state.active_category = pg[1].icon, pg[1].quality, pg[1].category
+      local si, sq, sc, st = state.icon, state.icon_quality, state.active_category, state.active_temperature
+      state.icon, state.icon_quality, state.active_category, state.active_temperature
+        = pg[1].icon, pg[1].quality, pg[1].category, pg[1].temperature
       local name = build_station_name(state)
-      state.icon, state.icon_quality, state.active_category = si, sq, sc
+      state.icon, state.icon_quality, state.active_category, state.active_temperature = si, sq, sc, st
       nf[NAME_PREVIEW].caption = name and { "stc2-gui.name-preview-multi", name }
                                        or { "stc2-gui.name-preview-unset" }
     else
@@ -319,7 +335,7 @@ local function monitor_resources(state)
     for gi, info in ipairs(em.per_good) do
       local rows = info.rows or {}
       out[gi] = {
-        icon = info.icon, quality = info.quality, cap = info.cap, rows = rows,
+        icon = info.icon, quality = info.quality, temperature = info.temperature, cap = info.cap, rows = rows,
         category = info.category, slots = info.slots,
         stored_total = info.stored_total or 0, cap_total = info.cap_total or 0,
         ready = info.ready_loads or 0, index = gi,
@@ -333,7 +349,7 @@ local function monitor_resources(state)
   if not (state.icon or cat) then return {} end
   return { {
     icon = (not cat) and state.icon or nil, quality = state.icon_quality,
-    category = cat, slots = eval.slots, cap = eval.cap, rows = eval.rows or {},
+    temperature = station_temperature(state), category = cat, slots = eval.slots, cap = eval.cap, rows = eval.rows or {},
     stored_total = eval.stored_total or 0, cap_total = eval.cap_total or 0,
     ready = eval.raw or 0, index = 1, bottleneck_idx = eval.bottleneck_idx,
   } }
@@ -370,7 +386,7 @@ local function update_history(player, state, content)
     elseif not h.icon then
       ic = ""  -- multi module idle at the time: a train arrived unrequested
     elseif h.fluid then
-      ic = "[fluid=" .. h.icon .. "]"
+      ic = "[fluid=" .. h.icon .. "]" .. TEMP.tag(h.temperature)
     else
       ic = "[item=" .. h.icon .. quality_suffix(h.quality) .. "]"
     end
@@ -473,7 +489,7 @@ local function update_monitor(player, state)
     if r.category then
       ic = CAT.tag(r.category) or ""
     else
-      ic = fluid and ("[fluid=" .. (r.icon or "") .. "]")
+      ic = fluid and ("[fluid=" .. (r.icon or "") .. "]" .. TEMP.tag(r.temperature))
                  or  ("[item=" .. (r.icon or "") .. quality_suffix(r.quality) .. "]")
     end
     cell.add({ type = "label", caption = ic,
@@ -781,9 +797,16 @@ local function build_base_gui(player, state)
       switch_state = state.cat_mode and "right" or "left",
       left_label_caption = { "stc2-gui.sw-good" }, right_label_caption = { "stc2-gui.sw-category" } })
     table.insert(config_table, { type = "label", name = "stc2-good-lbl", caption = { "stc2-gui.lbl-good" } })
+    -- a fluid's optional temperature sits on the same row, right of its picker
     table.insert(config_table, { type = "flow", name = "stc2-good-flow", direction = "horizontal",
+      style_mods = { vertical_align = "center", horizontal_spacing = 8 },
       { type = "choose-elem-button", name = ITEMBTN,  elem_type = "item-with-quality" },
       { type = "choose-elem-button", name = FLUIDBTN, elem_type = "fluid" },
+      { type = "label", name = TEMP.LBL, caption = { "stc2-gui.lbl-temperature" },
+        tooltip = { "stc2-gui.temperature-tip" }, style_mods = { left_margin = 8 } },
+      { type = "textfield", name = TEMP.MAIN, numeric = true,
+        allow_decimal = false, allow_negative = true, tooltip = { "stc2-gui.temperature-tip" },
+        text = state.temperature and tostring(state.temperature) or "", style_mods = { width = 60 } },
     })
     table.insert(config_table, { type = "label", name = "stc2-cat-lbl", caption = { "stc2-gui.lbl-category" } })
     table.insert(config_table, { type = "flow", name = "stc2-cat-flow", direction = "horizontal",
@@ -826,6 +849,16 @@ local function build_base_gui(player, state)
     for i = 1, n do
       table.insert(goods_table, { type = "choose-elem-button", name = GOOD_BTN .. i,
         elem_type = is_fluid and "fluid" or "item-with-quality" })
+    end
+    if is_fluid then
+      -- second row: each fluid's optional temperature, under its slot
+      for i = 1, n do
+        local g = state.goods[i]
+        table.insert(goods_table, { type = "textfield", name = TEMP.GOOD .. i, numeric = true,
+          allow_decimal = false, allow_negative = true, tooltip = { "stc2-gui.temperature-tip" },
+          text = (g and g.temperature) and tostring(g.temperature) or "",
+          style_mods = { width = 40 } })
+      end
     end
     table.insert(content, {
       type = "frame", name = GOODS_FRAME, style = "bordered_frame", direction = "vertical",
@@ -1100,6 +1133,12 @@ local function build_typed_gui(player, probe)
   table.insert(row, { type = "label", caption = { "stc2-gui.typed-resource" } })
   if is_fluid_kind then
     table.insert(row, { type = "choose-elem-button", name = TYPED_FLUID, elem_type = "fluid" })
+    table.insert(row, { type = "label", caption = { "stc2-gui.lbl-temperature" },
+      tooltip = { "stc2-gui.temperature-tip" } })
+    table.insert(row, { type = "textfield", name = TEMP.TYPED, numeric = true,
+      allow_decimal = false, allow_negative = true, tooltip = { "stc2-gui.temperature-tip" },
+      text = (r.fluid and r.temperature) and tostring(r.temperature) or "",
+      style_mods = { width = 60 } })
   else
     table.insert(row, { type = "choose-elem-button", name = TYPED_ELEM, elem_type = "item-with-quality" })
   end
@@ -1327,7 +1366,8 @@ local function ov_active_caption(state)
   if not (is_multi(state) and (state.trains_call or 0) > 0) then return "" end
   if state.active_category then return CAT.tag(state.active_category) or "" end
   if not state.icon then return "" end
-  return (state.kind == KIND.FLUID) and ("[fluid=" .. state.icon .. "]") or ("[item=" .. state.icon .. "]")
+  return (state.kind == KIND.FLUID) and ("[fluid=" .. state.icon .. "]" .. TEMP.tag(state.active_temperature))
+    or ("[item=" .. state.icon .. "]")
 end
 
 -- Build one module row inside the list. Read-only except the wagon picker.

@@ -93,10 +93,11 @@ symlink fonctionne.
 
 `bench/stc-bench/` est un mod de dev, jamais publié (hors de l'allowlist de
 `build.sh`) : il construit `LOOPS` boucles ferroviaires à sens unique (6 par
-défaut, soit 150 gares et 78 trains). Chaque boucle porte un quai par cas de
+défaut, soit 180 gares et 90 trains). Chaque boucle porte un quai par cas de
 figure (`BAYS`) : module simple en chargement/déchargement d'objets ou de fluides,
 à 1 ou 2 wagons, MULTI à tampon partagé, MULTI à sondes typées, catégories, deux gares sur un même module
-(`share`, acier), trains à une ou deux locomotives. Les rails sont posés avec `LuaRailEnd.get_rail_extensions` (la
+(`share`, acier), vapeur à 500 et 165 °C (paires + MULTI typé), trains à une ou
+deux locomotives. Les rails sont posés avec `LuaRailEnd.get_rail_extensions` (la
 géométrie du planificateur), jamais à des positions codées en dur. Chaque train
 démarre garé dans son quai de chargement : un train n'attend jamais sur la voie.
 
@@ -113,6 +114,25 @@ vérifie que le module le voit : à relancer après toute retouche du cache des 
 
 Sans le mod Quality, la qualité `normal` est `hidden` : ne jamais filtrer
 `prototypes.quality` sur ce champ.
+
+## Température des fluides
+
+Un fluide peut porter une température facultative (Py : gaz de cokerie à 100,
+250 et 500 °C). Rien dans les trains 2.1 ne la voit (conditions, paramètre
+fluide, filtres de pompe) : elle n'existe que **dans le nom de gare**, juste après
+le fluide : `[fluid=X][virtual-signal=signal-thermometer-red]500[load]…`.
+Sans température, le nom est octet pour octet celui d'avant.
+
+- Module simple : `state.temperature`. MULTI partagé : `goods[i].temperature`,
+  un même fluide une seule fois (les signaux ne distinguent pas les
+  températures). Sonde typée : `storage.typed[un].temperature`, clé de dispatch
+  `fluide@temp` (`TEMP.key`). Jamais avec une catégorie.
+- Nom seulement : STC ne lit pas la température réelle des cuves.
+- Export `get_models` : la température est rendue dans `group` (devant le
+  marqueur de stockage) et répétée dans `temperature` : Train Foundry la met dans
+  le nom de son interruption de déchargement, partagée par nom entre les trains.
+
+Le journal du banc (`temps {…}`) donne le nom des gares vapeur de la boucle 1.
 
 ## Plusieurs gares sur un module
 

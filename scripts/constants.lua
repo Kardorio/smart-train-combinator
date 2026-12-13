@@ -121,6 +121,29 @@ local M = {
 local GOODS_FRAME = "stc2-goods-frame"
 local GOODS_TABLE = "stc2-goods-table"
 local GOOD_BTN    = "stc2-good-"     -- + index 1..MAX_GOODS
+-- Optional fluid temperature: GUI element names and the station-name marker.
+-- One table, so each file spends a single local on it.
+local TEMP = {
+  MAIN  = "stc2-temp",          -- single module textfield
+  LBL   = "stc2-temp-lbl",
+  GOOD  = "stc2-gtemp-",        -- + index 1..MAX_GOODS (fluid multi)
+  TYPED = "stc2-typed-temp",    -- typed-probe textfield
+  ICON  = "[virtual-signal=signal-thermometer-red]",
+}
+-- A temperature is a whole number of degrees, or nil (none: the name is unchanged).
+function TEMP.parse(v)
+  local n = tonumber(v)
+  return n and math.floor(n) or nil
+end
+-- Station-name segment, right after the fluid: "" without a temperature, so a
+-- bay that sets none keeps the exact pre-temperature name.
+function TEMP.tag(t)
+  return t and (TEMP.ICON .. t) or ""
+end
+-- Dispatch key of a good: the same fluid at two temperatures is two resources.
+function TEMP.key(name, t)
+  return t and (name .. "@" .. t) or name
+end
 local GOODS_HINT  = "stc2-goods-hint"  -- shown in typed mode: "defined by typed probes"
 -- enable gate (stop-config window)
 local GATE_CHK   = "stc2-gate-chk"
@@ -231,6 +254,7 @@ return {
   TYPED_CLOSE = TYPED_CLOSE,
   TYPED_ELEM = TYPED_ELEM,
   TYPED_FLUID = TYPED_FLUID,
+  TEMP = TEMP,
   TYPE_SW = TYPE_SW,
   W = W,
   WAGON = WAGON,

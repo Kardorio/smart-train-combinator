@@ -11,6 +11,7 @@ local MAIN = C.MAIN
 local MULTI = C.MULTI
 local POWER = C.POWER
 local PROBE = C.PROBE
+local TEMP = C.TEMP
 local TYPED = C.TYPED
 local W = C.W
 local is_multi = C.is_multi
@@ -50,6 +51,7 @@ local function default_state(entity)
     storage        = false,      -- single module + loading: add the storage icon to the auto-name (no mechanical change)
     icon           = nil,        -- tracked item/fluid name
     icon_quality   = "normal",   -- quality of the tracked item (items only)
+    temperature    = nil,        -- fluid temperature in the station name (single module); nil = none
     -- Single module: tracks either `icon` or a custom category, never both.
     -- cat_mode stays on while no category is picked yet.
     cat_mode       = false,
@@ -145,7 +147,7 @@ end
 -- Config fields persisted through blueprints / copy-paste (everything the player
 -- sets; never the transient caches like probes/stop/eval).
 local CONFIG_FIELDS = {
-  "kind", "direction", "storage", "icon", "icon_quality", "cat_mode", "wagon_type", "wagon_quality",
+  "kind", "direction", "storage", "icon", "icon_quality", "temperature", "cat_mode", "wagon_type", "wagon_quality",
   "max_trains", "output_signal", "link_train_count", "train_stop_name", "name_wagon_count",
   "priority_level", "link_priority", "priority_output_signal",
   "goods",
@@ -154,7 +156,7 @@ local CONFIG_FIELDS = {
 
 local function copy_goods(goods)
   local out = {}
-  for i, g in ipairs(goods or {}) do out[i] = { name = g.name, quality = g.quality } end
+  for i, g in ipairs(goods or {}) do out[i] = { name = g.name, quality = g.quality, temperature = g.temperature } end
   return out
 end
 
@@ -171,6 +173,7 @@ local function apply_config(state, cfg)
   for _, k in pairs(CONFIG_FIELDS) do
     if cfg[k] ~= nil then state[k] = cfg[k] end
   end
+  state.temperature = TEMP.parse(cfg.temperature)  -- none in the source clears it
   state.goods = copy_goods(cfg.goods)  -- detach from the source state's live list
   state.category = CAT.resolve(state.entity.force.index, cfg.category_def)
   migrate_state(state)
@@ -458,6 +461,14 @@ function BUF.category(state)
   return (c and c.kind == state.kind) and id or nil
 end
 
+-- Fluid temperature of the resource being named: the single module's own
+-- setting, or the multi module's active request. nil for items and categories.
+function BUF.temperature(state)
+  if state.kind ~= KIND.FLUID or BUF.category(state) then return nil end
+  if is_multi(state) then return state.active_temperature end
+  return (not state.cat_mode) and state.temperature or nil
+end
+
 -- One wagon's worth for a category, which has no stack size to scale by: the
 -- cargo wagon's slots, or the fluid wagon's capacity.
 function BUF.cat_wagon(state)
@@ -720,8 +731,9 @@ local function evaluate_multi(state)
       if min_loads == nil or loads < min_loads then min_loads = loads end
     end
     if nprobes == 0 then min_loads = 0 end
+    local temp = (state.kind == KIND.FLUID) and g.temperature or nil
     per_good[gi] = {
-      key = icon, icon = icon, quality = g.quality, cap = cap, rows = rows,
+      key = TEMP.key(icon, temp), icon = icon, quality = g.quality, temperature = temp, cap = cap, rows = rows,
       ready_loads = min_loads or 0, ready = (min_loads or 0) >= 1,
       stored_total = stored_total, cap_total = cap_total,
     }
@@ -743,14 +755,16 @@ local function evaluate_typed(state)
       -- A probe pinned to a category is one block for the dispatch: its buffer is
       -- the category's, whatever goods sit in it.
       local c = r and CAT.get(r.category)
-      local key = (c and c.kind == state.kind) and ("category:" .. c.id) or (r and r.name)
+      local temp = (not c) and r and r.fluid and r.temperature or nil
+      local key = (c and c.kind == state.kind) and ("category:" .. c.id)
+                  or (r and r.name and TEMP.key(r.name, temp))
       -- only probes whose pinned kind matches the main's Type (a leftover from a
       -- different Type is ignored, not misread -> reactivates if you switch back)
       if key and ((r.fluid and true or false) == main_fluid) then
         local g = groups[key]
         if not g then
           g = { icon = (not c) and r.name or nil, quality = r.quality or "normal",
-                category = c and c.id or nil, probes = {} }
+                temperature = temp, category = c and c.id or nil, probes = {} }
           groups[key] = g
           order[#order + 1] = key
         end
@@ -801,7 +815,7 @@ local function evaluate_typed(state)
       if min_loads == nil or loads < min_loads then min_loads = loads end
     end
     per_good[gi] = {
-      icon = icon, quality = g.quality, cap = cap, rows = rows,
+      icon = icon, quality = g.quality, temperature = g.temperature, cap = cap, rows = rows,
       ready_loads = min_loads or 0, ready = (min_loads or 0) >= 1,
       stored_total = stored_total, cap_total = cap_total, key = key,
     }
@@ -831,7 +845,7 @@ local HISTORY_MAX = 10
 -- tick loop sees the same stopped train for as long as it sits there, and only
 -- its arrival is an event. `icon`/`quality` are captured by the caller because
 -- the multi module releases its active request the moment the train lands.
-local function record_arrival(state, icon, quality, category)
+local function record_arrival(state, icon, quality, category, temperature)
   local train = stopped_train(state)
   if not train then
     state.seen_train_id = nil
@@ -841,7 +855,7 @@ local function record_arrival(state, icon, quality, category)
   state.seen_train_id = train.id
   table.insert(state.history, 1, {
     tick = game.tick, icon = icon, quality = quality, category = category,
-    fluid = (state.kind == KIND.FLUID) or nil,
+    fluid = (state.kind == KIND.FLUID) or nil, temperature = temperature,
   })
   for i = #state.history, HISTORY_MAX + 1, -1 do state.history[i] = nil end
 end
@@ -1238,7 +1252,8 @@ local function wagon_count_for(state)
   if is_multi(state) and state.eval_multi and (state.icon or state.active_category) then
     for _, info in ipairs(state.eval_multi.per_good or {}) do
       if (state.active_category and info.category == state.active_category)
-         or (not state.active_category and info.icon == state.icon) then
+         or (not state.active_category and info.icon == state.icon
+             and info.temperature == state.active_temperature) then
         return #(info.rows or {})
       end
     end
@@ -1320,7 +1335,7 @@ local function build_station_name(state)
   if cat then
     icon_tag = CAT.tag(cat)
   elseif state.icon then
-    icon_tag = is_fluid and ("[fluid=" .. state.icon .. "]")
+    icon_tag = is_fluid and ("[fluid=" .. state.icon .. "]" .. TEMP.tag(BUF.temperature(state)))
       or ("[item=" .. state.icon .. quality_suffix(state.icon_quality) .. "]")
   end
   if not icon_tag then return nil end
@@ -1518,19 +1533,21 @@ local function refresh(state)
     -- the arrival with.
     local requested = state.active_request and em.per_good[state.active_request] or nil
     record_arrival(state, requested and requested.icon, requested and requested.quality,
-                   requested and requested.category)
+                   requested and requested.category, requested and requested.temperature)
     local active = dispatch_demand(state, em)
     if active and em.per_good[active] then
       local info = em.per_good[active]
       state.icon            = info.icon
       state.icon_quality    = info.quality or "normal"
       state.active_category = info.category
+      state.active_temperature = info.temperature
       state.eval = { cap = info.cap, rows = info.rows, raw = info.ready_loads,
                      stored_total = info.stored_total, cap_total = info.cap_total }
       state.trains_call = 1
     else
       state.icon = nil  -- nothing active -> don't leave a stale good for the name
       state.active_category = nil
+      state.active_temperature = nil
       state.eval = blank_eval()
       state.trains_call = 0
     end
@@ -1556,7 +1573,7 @@ local function refresh(state)
   if BUF.category(state) then
     record_arrival(state, nil, nil, state.category)
   else
-    record_arrival(state, state.icon, state.icon_quality)
+    record_arrival(state, state.icon, state.icon_quality, nil, BUF.temperature(state))
   end
 
   local trains = eval.raw
@@ -1592,8 +1609,10 @@ end
 -- The group segment for a state's auto-name. v1: derived from the storage flag
 -- (which has no mechanical role in this mod - name only). This is the single seam
 -- to widen when custom group segments land.
-local function group_segment(state)
-  return state.storage and "[virtual-signal=stc2-storage]" or ""
+-- A fluid temperature sits in front of it, as in the station name: the
+-- consumer's "[good]..group..marker" then rebuilds the very same string.
+local function group_segment(state, temp)
+  return TEMP.tag(temp) .. (state.storage and "[virtual-signal=stc2-storage]" or "")
 end
 
 -- Append one shape to `out`, deduped by signature. `wagons` is the wagon count of
@@ -1601,11 +1620,12 @@ end
 -- `cat_id` is set for a category station: its rendered "[marker][icon]" segment
 -- REPLACES the resource in the name, so a consumer must use it instead of picking
 -- a good; its name and sprite are there for display.
-local function push_shape(out, seen, state, wagons, cat_id)
+local function push_shape(out, seen, state, wagons, cat_id, temp)
   if not state.wagon_type then return end          -- no chosen rolling-stock -> no shape
   if not (wagons and wagons > 0) then return end
   local category = cat_id and CAT.tag(cat_id) or nil
-  local group = category and "" or group_segment(state)
+  if category or state.kind ~= KIND.FLUID then temp = nil end
+  local group = category and "" or group_segment(state, temp)
   local sig = table.concat({ state.kind, state.wagon_type, state.wagon_quality or "normal",
                              wagons, group, category or "" }, "\0")
   if seen[sig] then return end
@@ -1619,6 +1639,7 @@ local function push_shape(out, seen, state, wagons, cat_id)
     group         = group,          -- already-rendered station-name segment; do not interpret
     storage       = (not category) and not not state.storage,  -- kept for a readable interrupt label on the consumer side
     category      = category,       -- nil, or the segment that replaces the resource
+    temperature   = temp,           -- nil, or the fluid temperature already rendered in `group`
     category_name   = c and c.name or nil,
     category_sprite = c and CAT.sprite(cat_id) or nil,
   }
@@ -1645,13 +1666,24 @@ local function collect_models(state, out, seen)
     -- no shape for it either - matching the runtime rather than inventing shapes.
     local em = evaluate_typed(state)  -- pure: reads buffers/prototypes, mutates nothing
     for _, info in ipairs(em.per_good or {}) do
-      push_shape(out, seen, state, #(info.rows or {}), info.category)
+      push_shape(out, seen, state, #(info.rows or {}), info.category, info.temperature)
     end
   elseif not (is_multi(state) and has_typed) then
     -- single, or shared-buffer multi: all wagons are the generic probes.
     -- (A mix multi falls through to nothing.)
     local cat = (not is_multi(state)) and BUF.category(state)
-    push_shape(out, seen, state, #(state.probes or {}), cat or nil)
+    local n = #(state.probes or {})
+    if is_multi(state) then
+      -- one shape per temperature among the goods (none -> the plain shape)
+      local any = false
+      for _, g in ipairs(state.goods or {}) do
+        any = true
+        push_shape(out, seen, state, n, nil, g.temperature)
+      end
+      if not any then push_shape(out, seen, state, n, nil, nil) end
+    else
+      push_shape(out, seen, state, n, cat or nil, BUF.temperature(state))
+    end
   end
 end
 
@@ -1673,6 +1705,7 @@ return {
   read_tracked_signal = read_tracked_signal,
   refresh = refresh,
   station_category = BUF.category,
+  station_temperature = BUF.temperature,
   release_stops = BUF.release_split,
   update_overlay = update_overlay,
   wagon_filter = wagon_filter,
