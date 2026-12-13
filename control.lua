@@ -859,6 +859,11 @@ end)
 -- be restored on build (read back in on_built via event.tags).
 -- ===========================================================================
 local function event_blueprint(event)
+  -- 2.x hands the blueprint to the event: `stack` for an item in the inventory or
+  -- cursor, `record` for one in the library ("select new contents" on a library
+  -- blueprint). Without the record, a reassigned library blueprint lost its tags.
+  if event.stack and event.stack.valid_for_read and event.stack.is_blueprint then return event.stack end
+  if event.record and event.record.valid then return event.record end
   local player = game.get_player(event.player_index)
   if not player then return nil end
   local bp = player.blueprint_to_setup
@@ -871,19 +876,30 @@ end
 script.on_event(defines.events.on_player_setup_blueprint, function(event)
   local bp = event_blueprint(event)
   if not bp then return end
-  local entities = bp.get_blueprint_entities()
-  if not entities then return end
+  local count = bp.get_blueprint_entity_count()
+  if not count or count == 0 then return end
   local mapping = event.mapping and event.mapping.valid and event.mapping.get() or nil
   if not mapping then return end
   ensure_storage()
-  for i, _ in ipairs(entities) do
+  for i = 1, count do
     local source = mapping[i]
-    if source and source.valid and (source.name == MAIN or source.name == MULTI) then
-      local st = storage.mains[source.unit_number]
-      if st then bp.set_blueprint_entity_tag(i, "stc2", config_of(st)) end
-    elseif source and source.valid and source.name == TYPED then
-      local out = typed_out(storage.typed[source.unit_number])
-      if out then bp.set_blueprint_entity_tag(i, "stc2_typed", out) end
+    if source and source.valid then
+      local name = source.name
+      if name == MAIN or name == MULTI then
+        local st = storage.mains[source.unit_number]
+        if st then bp.set_blueprint_entity_tag(i, "stc2", config_of(st)) end
+      elseif name == TYPED then
+        local out = typed_out(storage.typed[source.unit_number])
+        if out then bp.set_blueprint_entity_tag(i, "stc2_typed", out) end
+      elseif name == "entity-ghost" then
+        -- a not-yet-built module keeps the config it was planned with
+        local gn, tags = source.ghost_name, source.tags
+        if tags and (gn == MAIN or gn == MULTI) and tags.stc2 then
+          bp.set_blueprint_entity_tag(i, "stc2", tags.stc2)
+        elseif tags and gn == TYPED and tags.stc2_typed then
+          bp.set_blueprint_entity_tag(i, "stc2_typed", tags.stc2_typed)
+        end
+      end
     end
   end
 end)
