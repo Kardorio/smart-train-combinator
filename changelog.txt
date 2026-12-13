@@ -1,4 +1,19 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.13.0
+Date: 2026-12-13
+  Features:
+    - Optional fluid temperature, for fluids used at several temperatures (e.g. Pyanodon's coke
+      oven gas). It is added to the station name after the fluid, so trains carrying the same
+      fluid at different temperatures go to different stops. Set it on the single module, under
+      each fluid of the multi module, or on a typed probe: two typed probes pinned to the same
+      fluid at two temperatures are two separate resources. Leave it empty and the station name
+      does not change.
+    - The "get_models" remote interface reports the temperature of a fluid station.
+  Bugfixes:
+    - Updating a library blueprint with "Select new contents" no longer drops the modules'
+      settings (wagon, resource...), which had to be set again on every placement. A module
+      still under construction (ghost) also keeps its settings in a new blueprint.
+---------------------------------------------------------------------------------------------------
 Version: 1.12.0
 Date: 2026-12-08
   Changes:
