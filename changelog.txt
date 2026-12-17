@@ -1,4 +1,10 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.14.0
+Date: 2026-12-17
+  Features:
+    - Ghosts of the modules and of the typed probe can now be configured: their settings
+      apply when they are built.
+---------------------------------------------------------------------------------------------------
 Version: 1.13.0
 Date: 2026-12-13
   Features:
