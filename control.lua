@@ -121,25 +121,11 @@ local update_stop = gui.update_stop
 
 local CAT = require("scripts.categories")
 local CATG = gui.CATG
+local GHOST = gui.GHOST
+local close_typed = gui.close_typed
 local CATUI = C.CATUI
 
--- Typed-probe pin as carried by blueprints, copy and clone: a category travels by
--- value (see CAT.snapshot), a good by name.
-local function typed_out(r)
-  if not r then return nil end
-  if CAT.get(r.category) then return { category_def = CAT.snapshot(r.category), fluid = r.fluid } end
-  if r.name then return { name = r.name, quality = r.quality, fluid = r.fluid, temperature = r.temperature } end
-end
-
-local function typed_in(r, force_index)
-  if type(r) ~= "table" then return {} end
-  if r.category_def then
-    local id = CAT.resolve(force_index, r.category_def)
-    return id and { category = id, fluid = r.fluid } or {}
-  end
-  return r.name and { name = r.name, quality = r.quality, fluid = r.fluid,
-                      temperature = r.fluid and TEMP.parse(r.temperature) or nil } or {}
-end
+local typed_out, typed_in = CAT.typed_out, CAT.typed_in
 
 remote.add_interface("smart-train-combinator", {
   -- Distinct train shapes described by every main on `surface_index`.
@@ -182,13 +168,15 @@ script.on_event(defines.events.on_gui_opened, function(event)
   if not player then return end
   local e = event.entity
   if not (e and e.valid) then return end
-  -- Ghosts (blueprint / copy-paste / planned builds) are "entity-ghost", not our
-  -- prototypes; the real name is in ghost_name. Opening one would otherwise show
-  -- the vanilla combinator GUI. We carry all config through blueprint tags and
-  -- rebuild state on revive, so a ghost has nothing to configure: just close it.
+  -- Ghosts are "entity-ghost", the real name is in ghost_name. Their config
+  -- rides in their tags (read back by on_built), which the windows edit.
   if e.name == "entity-ghost" then
     local gn = e.ghost_name
-    if gn == MAIN or gn == MULTI or gn == PROBE or gn == TYPED then
+    if gn == MAIN or gn == MULTI then
+      GHOST.open_main(player, e)
+    elseif gn == TYPED then
+      GHOST.open_typed(player, e)
+    elseif gn == PROBE then
       player.opened = nil
     end
     return
@@ -227,9 +215,7 @@ script.on_event(defines.events.on_gui_closed, function(event)
   if event.element.name == WINDOW then
     close_gui(player)
   elseif event.element.name == TYPEDWIN then
-    storage.typed_guis[player.index] = nil
-    destroy_win(player, TYPEDWIN)
-    CATG.close(player)
+    close_typed(player)
   elseif event.element.name == OVERVIEW then
     close_overview(player)
   end
@@ -521,6 +507,7 @@ script.on_event(defines.events.on_gui_elem_changed, function(event)
         cat_row[CATUI.TYPED_DD].selected_index = 1
         cat_row[CATUI.TYPED_EDIT].enabled = false
       end
+      GHOST.save_typed(un)
     end
     return
   end
@@ -633,6 +620,7 @@ script.on_event(defines.events.on_gui_text_changed, function(event)
     -- typed-probe window: only a pinned fluid carries a temperature
     local r = storage.typed[storage.typed_guis[player.index] or 0]
     if r and r.fluid and r.name then r.temperature = TEMP.parse(event.element.text) end
+    GHOST.save_typed(storage.typed_guis[player.index])
     return
   end
   local state  = gui_state(event)
@@ -789,12 +777,22 @@ script.on_event(defines.events.on_tick, function(event)
 
   for player_index, un in pairs(storage.guis) do
     local player = game.get_player(player_index)
-    local state  = storage.mains[un]
-    if player and player.valid and state then
-      update_open(player, state)
-      reposition_secondaries(player)  -- keep glued (self-correcting, fixes first-open placement)
-    else
+    local state  = GHOST.main(un)
+    if not (player and player.valid and state) then
       storage.guis[player_index] = nil
+    elseif state.ghost and not state.entity.valid then
+      close_gui(player)  -- the ghost was built or removed
+    else
+      if not state.ghost then update_open(player, state) end
+      reposition_secondaries(player)  -- keep glued (self-correcting, fixes first-open placement)
+    end
+  end
+
+  for player_index, un in pairs(storage.typed_guis) do
+    local probe = GHOST.probe(un)
+    if not (probe and probe.valid) then
+      local player = game.get_player(player_index)
+      if player then close_typed(player) else storage.typed_guis[player_index] = nil end
     end
   end
 
@@ -825,6 +823,7 @@ local function on_built(event)
   ensure_storage()
   local e = event.entity or event.created_entity
   if not (e and e.valid) then return end
+  GHOST.revived(e.unit_number)
   if e.name == MAIN or e.name == MULTI then
     local st = default_state(e)
     if event.tags and event.tags.stc2 then apply_config(st, event.tags.stc2) end
@@ -942,17 +941,35 @@ script.on_event(defines.events.on_player_setup_blueprint, function(event)
 end)
 
 -- Copy-paste of entity settings (shift-RClick / shift-LClick) between two mains.
+-- Either side may be a ghost, whose config is its tags.
+local function proto_name(e) return e.name == "entity-ghost" and e.ghost_name or e.name end
 script.on_event(defines.events.on_entity_settings_pasted, function(event)
   local src, dst = event.source, event.destination
   if not (src and dst and src.valid and dst.valid) then return end
   -- only paste between two combinators of the SAME kind
-  if not ((src.name == MAIN and dst.name == MAIN) or (src.name == MULTI and dst.name == MULTI)) then return end
+  local kind = proto_name(src)
+  if (kind ~= MAIN and kind ~= MULTI) or proto_name(dst) ~= kind then return end
   ensure_storage()
-  local ss, ds = storage.mains[src.unit_number], storage.mains[dst.unit_number]
+  local cfg
+  if src.name == "entity-ghost" then
+    cfg = src.tags and src.tags.stc2
+  else
+    local ss = storage.mains[src.unit_number]
+    cfg = ss and config_of(ss)
+  end
+  if dst.name == "entity-ghost" then
+    if cfg then
+      local tags = dst.tags or {}
+      tags.stc2 = cfg
+      dst.tags = tags
+    end
+    return
+  end
+  local ds = storage.mains[dst.unit_number]
   -- The paste has just overwritten the destination's output slots.
   if ds then ds.out_sig, ds.tracked_sig = nil, nil end
-  if ss and ds then
-    apply_config(ds, config_of(ss))
+  if cfg and ds then
+    apply_config(ds, cfg)
     ds.request_queue, ds.active_request, ds.released_train_id = {}, nil, nil
     refresh(ds)
   end

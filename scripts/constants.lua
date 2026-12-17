@@ -14,8 +14,13 @@ local KIND      = { ITEM = "item", FLUID = "fluid" }
 
 -- A main is "multi" (the FIFO multi-resource dispatcher) when its entity is the
 -- MULTI prototype. Everything else (the classic single-good main) is not.
+-- A ghost's state (window opened on a ghost) carries the ghost as its entity.
 local function is_multi(state)
-  return state.entity and state.entity.valid and state.entity.name == MULTI
+  local e = state.entity
+  if not (e and e.valid) then return false end
+  local n = e.name
+  if n == MULTI then return true end
+  return n == "entity-ghost" and e.ghost_name == MULTI
 end
 
 local ITEM_STORAGE_TYPES = {

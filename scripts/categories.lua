@@ -8,6 +8,8 @@
 -- The id is internal and stable; the ICON is what players see and what station
 -- names carry, so it must be unique per force.
 
+local TEMP = require("scripts.constants").TEMP
+
 local CAT = {}
 
 -- Fixed marker put before the category icon, so "[marker][item=coal]" can never
@@ -137,9 +139,11 @@ function CAT.delete(id)
   storage.categories[id] = nil
   -- A module keeps its category mode, now without a category: it waits for
   -- another one rather than silently going back to a good it no longer has.
-  for _, st in pairs(storage.mains or {}) do
-    if st.category == id then st.category = nil end
-    if st.active_category == id then st.active_category = nil end
+  for _, states in pairs({ storage.mains or {}, storage.ghost_mains or {} }) do
+    for _, st in pairs(states) do
+      if st.category == id then st.category = nil end
+      if st.active_category == id then st.active_category = nil end
+    end
   end
   for _, r in pairs(storage.typed or {}) do
     if r.category == id then r.category = nil end
@@ -195,6 +199,24 @@ function CAT.migrate()
       end
     end
   end
+end
+
+-- Typed-probe pin as carried by blueprints, ghosts, copy and clone: a category
+-- travels by value (see CAT.snapshot), a good by name.
+function CAT.typed_out(r)
+  if not r then return nil end
+  if CAT.get(r.category) then return { category_def = CAT.snapshot(r.category), fluid = r.fluid } end
+  if r.name then return { name = r.name, quality = r.quality, fluid = r.fluid, temperature = r.temperature } end
+end
+
+function CAT.typed_in(r, force_index)
+  if type(r) ~= "table" then return {} end
+  if r.category_def then
+    local id = CAT.resolve(force_index, r.category_def)
+    return id and { category = id, fluid = r.fluid } or {}
+  end
+  return r.name and { name = r.name, quality = r.quality, fluid = r.fluid,
+                      temperature = r.fluid and TEMP.parse(r.temperature) or nil } or {}
 end
 
 return CAT

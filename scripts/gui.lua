@@ -193,6 +193,8 @@ local function update_base(player, state)
     gf[TEMP.LBL].visible, gf[TEMP.MAIN].visible = temp_vis, temp_vis
   end
 
+  if state.ghost then return end
+
   -- error states take priority
   if state.error == "mix" then
     icon_el.sprite = "flib_indicator_red"; label_el.caption = { "stc2-gui.status-err-mix" }; return
@@ -588,8 +590,8 @@ local function update_net(player, state)
   local content = win["stc2-net-body"]["stc2-net-content"]
   -- circuit network id(s) the main is wired to, coloured by wire (red / green)
   local parts = {}
-  local rn = state.entity.get_circuit_network(W.circuit_red)
-  local gn = state.entity.get_circuit_network(W.circuit_green)
+  local rn = (not state.ghost) and state.entity.get_circuit_network(W.circuit_red)
+  local gn = (not state.ghost) and state.entity.get_circuit_network(W.circuit_green)
   if rn then parts[#parts + 1] = "[color=255,90,90]" .. rn.network_id .. "[/color]" end
   if gn then parts[#parts + 1] = "[color=90,220,90]" .. gn.network_id .. "[/color]" end
   content[NET_CONN].caption = { "stc2-gui.net-connected", (#parts > 0) and table.concat(parts, "  ") or "—" }
@@ -635,7 +637,7 @@ local function reposition_secondaries(player)
   local base = player.gui.screen[WINDOW]
   if not (base and base.valid) then return end
   local un = storage.guis[player.index]
-  local st = un and storage.mains[un]
+  local st = un and (storage.mains[un] or storage.ghost_mains[un])
   local base_w = (st and is_multi(st)) and BASE_W_MULTI or BASE_W_MONO
   local scale = player.display_scale or 1
   local bx, by = base.location.x, base.location.y
@@ -656,6 +658,51 @@ end
 local function destroy_win(player, name)
   local w = player.gui.screen[name]
   if w and w.valid then w.destroy() end
+end
+
+-- ===========================================================================
+-- Ghosts: their config lives in their tags, which on_built reads when the ghost
+-- is revived. A window opened on a ghost edits a detached state (state.ghost)
+-- and writes it back to the tags after every change.
+-- ===========================================================================
+local GHOST = {}
+
+function GHOST.main(un)
+  return un and (storage.mains[un] or storage.ghost_mains[un]) or nil
+end
+
+function GHOST.probe(un)
+  return un and (storage.ghost_typed[un] or game.get_entity_by_unit_number(un)) or nil
+end
+
+local function write_tag(ghost, key, value)
+  if not (ghost and ghost.valid) then return end
+  local tags = ghost.tags or {}
+  tags[key] = value
+  ghost.tags = tags
+end
+
+function GHOST.save(state)
+  if state.ghost then write_tag(state.entity, "stc2", core.config_of(state)) end
+end
+
+function GHOST.save_typed(un)
+  local ghost = storage.ghost_typed[un]
+  if ghost then write_tag(ghost, "stc2_typed", CAT.typed_out(storage.typed[un])) end
+end
+
+-- Drop the detached states no window shows any more.
+function GHOST.sweep()
+  local open = {}
+  for _, un in pairs(storage.guis) do open[un] = true end
+  for un in pairs(storage.ghost_mains) do
+    if not open[un] then storage.ghost_mains[un] = nil end
+  end
+  open = {}
+  for _, un in pairs(storage.typed_guis) do open[un] = true end
+  for un in pairs(storage.ghost_typed) do
+    if not open[un] then storage.ghost_typed[un], storage.typed[un] = nil, nil end
+  end
 end
 
 -- ===========================================================================
@@ -835,7 +882,7 @@ local function build_base_gui(player, state)
   -- Body content children (status indicator, preview, config table[, goods]).
   local content = { type = "flow", name = CONTENT, direction = "vertical",
     style_mods = { vertical_spacing = 10, minimal_width = 320, minimal_height = 400 } }
-  table.insert(content, { type = "flow", name = STATUS, style = "flib_indicator_flow",
+  table.insert(content, { type = "flow", name = STATUS, style = "flib_indicator_flow", visible = not state.ghost,
     { type = "sprite", name = ST_ICON, sprite = "flib_indicator_red", style_mods = { size = 16, stretch_image_to_widget_size = true } },
     { type = "label", name = ST_LABEL, caption = "" },
   })
@@ -884,7 +931,7 @@ local function build_base_gui(player, state)
         { type = "sprite-button", name = STOP_TOGGLE, style = "frame_action_button",
           sprite = "item/train-stop", tooltip = { "stc2-gui.tip-stop" } },
         { type = "sprite-button", name = MON_TOGGLE, style = "frame_action_button",
-          sprite = "stc2-monitor-icon", tooltip = { "stc2-gui.tip-monitor" } },
+          sprite = "stc2-monitor-icon", tooltip = { "stc2-gui.tip-monitor" }, visible = not state.ghost },
         { type = "sprite-button", name = NET_TOGGLE, style = "frame_action_button",
           sprite = "utility/circuit_network_panel", tooltip = { "stc2-gui.tip-net" } },
         { type = "sprite-button", name = CLOSE, style = "frame_action_button", sprite = "utility/close" },
@@ -1116,6 +1163,10 @@ local function probe_main_kind(probe)
     if e.name == MAIN or e.name == MULTI then
       local st = storage.mains[e.unit_number]
       if st then return st.kind end
+    elseif e.name == "entity-ghost" and (e.ghost_name == MAIN or e.ghost_name == MULTI) then
+      local st = storage.ghost_mains[e.unit_number]
+      local cfg = e.tags and e.tags.stc2
+      return (st and st.kind) or (cfg and cfg.kind) or KIND.ITEM
     end
   end
 end
@@ -1188,13 +1239,34 @@ end
 -- GUI helpers
 -- ===========================================================================
 local function gui_state(event)
-  local un = storage.guis[event.player_index]
-  return un and storage.mains[un] or nil
+  return GHOST.main(storage.guis[event.player_index])
 end
 
 local function refresh_and_update(player, state)
-  refresh(state)
+  if state.ghost then GHOST.save(state) else refresh(state) end
   update_open(player, state)
+end
+
+function GHOST.open_main(player, ghost)
+  local st = core.default_state(ghost)
+  st.ghost = true
+  core.apply_config(st, ghost.tags and ghost.tags.stc2)
+  storage.ghost_mains[ghost.unit_number] = st
+  storage.guis[player.index] = ghost.unit_number
+  GHOST.sweep()
+  build_base_gui(player, st)
+  if storage.stopcfg_pref[player.index] then build_stop_gui(player, st, true) end
+  if storage.netcfg_pref[player.index]  then build_net_gui(player, st, true) end
+  update_open(player, st)
+end
+
+function GHOST.open_typed(player, ghost)
+  local un = ghost.unit_number
+  storage.ghost_typed[un] = ghost
+  storage.typed[un] = CAT.typed_in(ghost.tags and ghost.tags.stc2_typed, ghost.force.index)
+  storage.typed_guis[player.index] = un
+  GHOST.sweep()
+  build_typed_gui(player, ghost)
 end
 
 -- ===========================================================================
@@ -1675,6 +1747,29 @@ local function close_gui(player)
   destroy_win(player, MONITOR)
   destroy_win(player, NETCFG)
   CATG.close(player)
+  GHOST.sweep()
+end
+
+local function close_typed(player)
+  storage.typed_guis[player.index] = nil
+  destroy_win(player, TYPEDWIN)
+  CATG.close(player)
+  GHOST.sweep()
+end
+
+-- A ghost was revived under the unit number of an open window: its tags have
+-- just been applied, so the window would only edit a dead copy.
+function GHOST.revived(un)
+  if not (storage.ghost_mains[un] or storage.ghost_typed[un]) then return end
+  storage.ghost_mains[un], storage.ghost_typed[un] = nil, nil
+  for pi, open in pairs(storage.guis) do
+    local player = open == un and game.get_player(pi)
+    if player then close_gui(player) end
+  end
+  for pi, open in pairs(storage.typed_guis) do
+    local player = open == un and game.get_player(pi)
+    if player then close_typed(player) end
+  end
 end
 
 -- The editor belongs to the window it was opened from and closes with it.
@@ -1694,13 +1789,15 @@ function CATG.after_change(player, ctx)
   for _, st in pairs(storage.mains) do
     if st.entity and st.entity.valid and st.entity.force.index == player.force.index then refresh(st) end
   end
-  local st = ctx.main and storage.mains[ctx.main]
+  local st = ctx.main and GHOST.main(ctx.main)
   if st and storage.guis[player.index] == ctx.main then
+    GHOST.save(st)
     build_base_gui(player, st)
     update_open(player, st)
   end
-  local probe = ctx.probe and game.get_entity_by_unit_number(ctx.probe)
+  local probe = ctx.probe and GHOST.probe(ctx.probe)
   if probe and probe.valid and storage.typed_guis[player.index] == ctx.probe then
+    GHOST.save_typed(ctx.probe)
     build_typed_gui(player, probe)
   end
 end
@@ -1726,7 +1823,7 @@ function CATG.save(player)
   end
   -- A new category is taken at once by the window it was created from.
   if not ctx.id then
-    local st = ctx.main and storage.mains[ctx.main]
+    local st = ctx.main and GHOST.main(ctx.main)
     if st then
       st.category, st.storage, st.cat_mode, st.icon = id, false, true, nil
     elseif ctx.probe then
@@ -1801,7 +1898,7 @@ end
 -- Picker on the typed-probe window: a category or a good, never both.
 function CATG.select_typed(player, dd)
   local un = storage.typed_guis[player.index]
-  local probe = un and game.get_entity_by_unit_number(un)
+  local probe = GHOST.probe(un)
   if not (probe and probe.valid) then return end
   local kind = CATG.probe_kind(probe)
   local r = storage.typed[un] or {}
@@ -1816,12 +1913,13 @@ function CATG.select_typed(player, dd)
   else
     storage.typed[un] = { category = pick, fluid = kind == KIND.FLUID }
   end
+  GHOST.save_typed(un)
   build_typed_gui(player, probe)
 end
 
 function CATG.edit_typed(player)
   local un = storage.typed_guis[player.index]
-  local probe = un and game.get_entity_by_unit_number(un)
+  local probe = GHOST.probe(un)
   local r = un and storage.typed[un]
   if not (probe and probe.valid and r and CAT.get(r.category)) then return end
   CATG.open(player, { id = r.category, kind = CATG.probe_kind(probe), probe = un })
@@ -1830,6 +1928,8 @@ end
 
 return {
   CATG = CATG,
+  GHOST = GHOST,
+  close_typed = close_typed,
   build_base_gui = build_base_gui,
   build_monitor_gui = build_monitor_gui,
   build_net_gui = build_net_gui,

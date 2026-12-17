@@ -30,6 +30,8 @@ local function ensure_storage()
   storage.netcfg_pref  = storage.netcfg_pref  or {}  -- player_index -> bool: show circuit-condition window
   storage.typed      = storage.typed      or {}  -- typed-probe unit_number -> { name, quality } (pinned resource)
   storage.typed_guis = storage.typed_guis or {}  -- player_index -> typed-probe unit_number (its window open)
+  storage.ghost_mains = storage.ghost_mains or {}  -- ghost unit_number -> detached state edited by an open window
+  storage.ghost_typed = storage.ghost_typed or {}  -- ghost unit_number -> typed-probe ghost whose window is open
   storage.overview_guis    = storage.overview_guis    or {}  -- player_index -> true when the overview screen is open
   storage.overview_filters = storage.overview_filters or {}  -- player_index -> { type, resource, direction, storage }
   storage.overview_sig     = storage.overview_sig     or {}  -- player_index -> signature of the rows last built (rebuild vs update)

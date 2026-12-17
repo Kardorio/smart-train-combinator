@@ -134,6 +134,18 @@ Sans température, le nom est octet pour octet celui d'avant.
 
 Le journal du banc (`temps {…}`) donne le nom des gares vapeur de la boucle 1.
 
+## Fantômes configurables
+
+La config d'un fantôme vit dans ses **tags** (`stc2`, `stc2_typed`), que
+`on_built` applique à la construction. Ouvrir un fantôme crée un état détaché
+(`state.ghost`, rangé dans `storage.ghost_mains`). Pour une sonde typée, l'entrée
+temporaire va dans `storage.typed`, et le fantôme est noté dans `storage.ghost_typed`.
+Chaque modification réécrit les tags (`GHOST.save`, `refresh_and_update`), jamais
+`refresh`. `GHOST.sweep` jette les états qu'aucune fenêtre ne montre plus. Le
+moniteur est masqué sur un fantôme. Passer par `GHOST.main(un)` et
+`GHOST.probe(un)`, et non par `storage.mains` ou `get_entity_by_unit_number`,
+dans tout code de GUI.
+
 ## Plusieurs gares sur un module
 
 Un fil porte une seule valeur à toutes les gares : avec plusieurs gares, chacune
